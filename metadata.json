@@ -1,0 +1,6 @@
+{
+  "name": "Smart Hostel",
+  "description": "Smart Hostel management application for students, drivers, mess staff, coordinators, wardens, and admins.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
