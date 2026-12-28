@@ -6,8 +6,12 @@ import {
   Loader2,
   MapPin,
   RefreshCw,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
+import { BUS_BOARDING_CHANGED_EVENT, getBusChannelName } from '../../lib/busRealtime';
+import { isMissingColumnError, isMissingTableError } from '../../lib/complaints';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
 interface StudentCountProps {
@@ -19,21 +23,23 @@ interface BusRouteRow {
   name: string;
   capacity?: number | null;
   active?: boolean | null;
+  bus_number?: string | null;
+  driver_id?: string | null;
+  driver_name?: string | null;
 }
 
-interface BusStopRow {
+interface ActiveTripRow {
+  id: string;
   route_code: string;
-  stop_order: number;
-  name: string;
+  status: string;
+  started_at: string;
 }
 
-interface BoardingRequestRow {
-  id?: string | number;
-  route_code: string;
+interface StopCountRpcRow {
   stop_order: number;
-  stop_name: string | null;
-  student_id?: string | null;
-  created_at?: string | null;
+  stop_name: string;
+  waiting_count: number | string;
+  latest_at: string | null;
 }
 
 interface StopCountSummary {
@@ -43,7 +49,7 @@ interface StopCountSummary {
   latestAt: string | null;
 }
 
-type TimeWindow = '2h' | 'today' | 'all';
+type TimeWindow = 'trip' | '2h' | 'today' | 'all';
 
 const ACTIVE_TRIP_STORAGE_KEY = 'smart-hostel-driver-active-trip';
 
@@ -61,18 +67,18 @@ function readActiveTripRoute(): string {
   return '';
 }
 
-function isMissingTableError(
+function isMissingFunctionError(
   error: { code?: string; message?: string } | null | undefined
 ): boolean {
   if (!error) return false;
-  if (error.code === 'PGRST205' || error.code === '42P01') return true;
-  return /could not find the table|does not exist|schema cache/i.test(
+  if (error.code === 'PGRST202' || error.code === '42883') return true;
+  return /could not find the function|function .* does not exist/i.test(
     error.message ?? ''
   );
 }
 
 function getWindowCutoffIso(windowKey: TimeWindow): string | null {
-  if (windowKey === 'all') return null;
+  if (windowKey === 'all' || windowKey === 'trip') return null;
   if (windowKey === '2h') {
     return new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
   }
@@ -82,27 +88,78 @@ function getWindowCutoffIso(windowKey: TimeWindow): string | null {
 }
 
 export default function StudentCount({ onBackToTrip }: StudentCountProps) {
-  const [routes, setRoutes] = useState<BusRouteRow[]>([]);
-  const [stops, setStops] = useState<BusStopRow[]>([]);
-  const [requests, setRequests] = useState<BoardingRequestRow[]>([]);
+  const { user } = useAuth();
+  const isAdmin = (user?.role ?? '').toLowerCase() === 'admin';
 
-  const [selectedRouteCode, setSelectedRouteCode] = useState<string>(
-    () => readActiveTripRoute()
+  const [routes, setRoutes] = useState<BusRouteRow[]>([]);
+  const [driverColMissing, setDriverColMissing] = useState(false);
+  const [selectedRouteCode, setSelectedRouteCode] = useState<string>(() =>
+    readActiveTripRoute()
   );
   const [manualRouteCode, setManualRouteCode] = useState<string>(
     () => readActiveTripRoute() || 'COLLEGE'
   );
-  const [timeWindow, setTimeWindow] = useState<TimeWindow>('today');
+  const [activeTrip, setActiveTrip] = useState<ActiveTripRow | null>(null);
+  const [stopSummaries, setStopSummaries] = useState<StopCountSummary[]>([]);
+  const [timeWindow, setTimeWindow] = useState<TimeWindow>('trip');
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tablesMissing, setTablesMissing] = useState(false);
+  const [migrationMissing, setMigrationMissing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const activeRouteCode = (
     routes.length > 0 ? selectedRouteCode : manualRouteCode
   ).trim();
+
+  const loadRoutes = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+
+    let nextRoutes: BusRouteRow[] = [];
+    let lacksDriverCol = false;
+
+    const fullRes = await supabase
+      .from('bus_routes')
+      .select('code, name, capacity, active, bus_number, driver_id, driver_name')
+      .eq('active', true)
+      .order('code', { ascending: true });
+
+    if (!fullRes.error) {
+      nextRoutes = (fullRes.data ?? []) as BusRouteRow[];
+    } else if (isMissingColumnError(fullRes.error)) {
+      lacksDriverCol = true;
+      const basicRes = await supabase
+        .from('bus_routes')
+        .select('code, name, capacity, active')
+        .eq('active', true)
+        .order('code', { ascending: true });
+      nextRoutes = basicRes.error ? [] : ((basicRes.data ?? []) as BusRouteRow[]);
+    } else if (isMissingTableError(fullRes.error)) {
+      setMigrationMissing(true);
+      setRoutes([]);
+      return;
+    }
+
+    setDriverColMissing(lacksDriverCol);
+    setRoutes(nextRoutes);
+    setSelectedRouteCode((prev) => {
+      if (prev && nextRoutes.some((r) => r.code === prev)) return prev;
+      const assigned = user?.id
+        ? nextRoutes.find((r) => r.driver_id === user.id)
+        : undefined;
+      if (assigned) return assigned.code;
+      const storedRoute = readActiveTripRoute();
+      if (storedRoute && nextRoutes.some((r) => r.code === storedRoute)) {
+        return storedRoute;
+      }
+      return nextRoutes[0]?.code ?? prev;
+    });
+  }, [user?.id]);
+
+  useEffect(() => {
+    void loadRoutes();
+  }, [loadRoutes]);
 
   const loadCounts = useCallback(
     async (isManualRefresh = false) => {
@@ -110,6 +167,12 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
         setError(
           'Supabase configuration is missing. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
         );
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+
+      if (!activeRouteCode) {
         setLoading(false);
         setRefreshing(false);
         return;
@@ -123,70 +186,81 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
       setError(null);
 
       try {
-        const cutoffIso = getWindowCutoffIso(timeWindow);
+        // 1. Check active trip for this route (if bus_trips exists).
+        let currentTrip: ActiveTripRow | null = null;
+        let tripsMissing = false;
+        const tripRes = await supabase
+          .from('bus_trips')
+          .select('id, route_code, status, started_at')
+          .eq('route_code', activeRouteCode)
+          .eq('status', 'active')
+          .maybeSingle();
 
-        let requestsQuery = supabase
-          .from('boarding_requests')
-          .select('id, route_code, stop_order, stop_name, student_id, created_at')
-          .order('created_at', { ascending: false });
-
-        if (cutoffIso) {
-          requestsQuery = requestsQuery.gte('created_at', cutoffIso);
+        if (isMissingTableError(tripRes.error)) {
+          tripsMissing = true;
+        } else if (!tripRes.error && tripRes.data) {
+          currentTrip = tripRes.data as ActiveTripRow;
         }
+        setActiveTrip(currentTrip);
 
-        const [routesRes, stopsRes, requestsRes] = await Promise.all([
-          supabase
-            .from('bus_routes')
-            .select('code, name, capacity, active')
-            .eq('active', true)
-            .order('code', { ascending: true }),
-          supabase
+        // If "Current trip" is selected but no trip is active right now, show stops with 0 waiting.
+        if (timeWindow === 'trip' && !currentTrip && !tripsMissing) {
+          const stopsRes = await supabase
             .from('bus_stops')
-            .select('route_code, stop_order, name')
-            .order('route_code', { ascending: true })
-            .order('stop_order', { ascending: true }),
-          requestsQuery,
-        ]);
+            .select('stop_order, name')
+            .eq('route_code', activeRouteCode)
+            .order('stop_order', { ascending: true });
 
-        const missingAny =
-          isMissingTableError(routesRes.error) ||
-          isMissingTableError(stopsRes.error) ||
-          isMissingTableError(requestsRes.error);
-
-        setTablesMissing(missingAny);
-
-        if (
-          !missingAny &&
-          requestsRes.error &&
-          requestsRes.error.code !== 'PGRST116'
-        ) {
-          setError(
-            requestsRes.error.message ||
-              'Could not load waiting student counts.'
-          );
+          if (isMissingTableError(stopsRes.error)) {
+            setMigrationMissing(true);
+            setStopSummaries([]);
+          } else {
+            const emptyRows: StopCountSummary[] = (stopsRes.data ?? []).map((s) => ({
+              stopOrder: Number(s.stop_order),
+              stopName: String(s.name),
+              waitingCount: 0,
+              latestAt: null,
+            }));
+            setStopSummaries(emptyRows);
+            setMigrationMissing(false);
+          }
+          setLastUpdated(new Date());
+          return;
         }
 
-        const nextRoutes = routesRes.error
-          ? []
-          : ((routesRes.data ?? []) as BusRouteRow[]);
-        const nextStops = stopsRes.error
-          ? []
-          : ((stopsRes.data ?? []) as BusStopRow[]);
-        const nextRequests = requestsRes.error
-          ? []
-          : ((requestsRes.data ?? []) as BoardingRequestRow[]);
-
-        setRoutes(nextRoutes);
-        setStops(nextStops);
-        setRequests(nextRequests);
-        setSelectedRouteCode((prev) => {
-          if (prev && nextRoutes.some((r) => r.code === prev)) return prev;
-          const activeTrip = readActiveTripRoute();
-          if (activeTrip && nextRoutes.some((r) => r.code === activeTrip)) {
-            return activeTrip;
-          }
-          return nextRoutes[0]?.code ?? prev;
+        // 2. Fetch anonymous aggregate counts via security-definer RPC (zero student PII returned).
+        const cutoffIso = getWindowCutoffIso(timeWindow);
+        const rpcRes = await supabase.rpc('get_bus_stop_counts', {
+          p_route_code: activeRouteCode,
+          p_trip_id: timeWindow === 'trip' && currentTrip ? currentTrip.id : null,
+          p_since: cutoffIso,
         });
+
+        if (rpcRes.error) {
+          if (isMissingFunctionError(rpcRes.error) || isMissingTableError(rpcRes.error)) {
+            setMigrationMissing(true);
+            setStopSummaries([]);
+            setError(null);
+          } else {
+            setMigrationMissing(false);
+            setStopSummaries([]);
+            setError(
+              rpcRes.error.message || 'Could not load anonymous stop counts.'
+            );
+          }
+          return;
+        }
+
+        setMigrationMissing(false);
+        const rows = (Array.isArray(rpcRes.data) ? rpcRes.data : []) as StopCountRpcRow[];
+        setStopSummaries(
+          rows.map((row) => ({
+            stopOrder: Number(row.stop_order),
+            stopName: String(row.stop_name || `Stop ${row.stop_order}`),
+            waitingCount: Number(row.waiting_count) || 0,
+            latestAt: row.latest_at ?? null,
+          }))
+        );
         setLastUpdated(new Date());
       } catch {
         setError(
@@ -197,93 +271,57 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
         setRefreshing(false);
       }
     },
-    [timeWindow]
+    [activeRouteCode, timeWindow]
   );
 
   useEffect(() => {
     void loadCounts(false);
   }, [loadCounts]);
 
-  // Listen for new boarding intents live when boarding_requests exists.
+  // Refresh counts in real time when a student sends an anonymous boarding_changed ping
+  // or when a trip starts/ends on this route (drivers never subscribe to raw student rows).
   useEffect(() => {
-    if (!isSupabaseConfigured || tablesMissing) return;
+    if (!isSupabaseConfigured || !activeRouteCode || migrationMissing) return;
 
     const channel = supabase
-      .channel('driver-boarding-counts')
+      .channel(getBusChannelName(activeRouteCode))
+      .on('broadcast', { event: BUS_BOARDING_CHANGED_EVENT }, () => {
+        void loadCounts(true);
+      })
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'boarding_requests' },
+        {
+          event: '*',
+          schema: 'public',
+          table: 'bus_trips',
+          filter: `route_code=eq.${activeRouteCode}`,
+        },
         () => {
           void loadCounts(true);
         }
       )
       .subscribe();
 
+    const pollTimer = window.setInterval(() => {
+      void loadCounts(true);
+    }, 15000);
+
     return () => {
+      window.clearInterval(pollTimer);
       void supabase.removeChannel(channel);
     };
-  }, [loadCounts, tablesMissing]);
+  }, [activeRouteCode, loadCounts, migrationMissing]);
 
   const activeRoute = useMemo(
     () => routes.find((r) => r.code === activeRouteCode) ?? null,
     [routes, activeRouteCode]
   );
 
-  const stopSummaries = useMemo<StopCountSummary[]>(() => {
-    const byOrder = new Map<
-      number,
-      {
-        stopOrder: number;
-        stopName: string;
-        seenKeys: Set<string>;
-        latestAt: string | null;
-      }
-    >();
-
-    for (const stop of stops) {
-      if (stop.route_code !== activeRouteCode) continue;
-      byOrder.set(stop.stop_order, {
-        stopOrder: stop.stop_order,
-        stopName: stop.name,
-        seenKeys: new Set<string>(),
-        latestAt: null,
-      });
-    }
-
-    requests.forEach((req, idx) => {
-      if (req.route_code !== activeRouteCode) return;
-      let entry = byOrder.get(req.stop_order);
-      if (!entry) {
-        entry = {
-          stopOrder: req.stop_order,
-          stopName: req.stop_name?.trim() || `Stop ${req.stop_order}`,
-          seenKeys: new Set<string>(),
-          latestAt: null,
-        };
-        byOrder.set(req.stop_order, entry);
-      }
-
-      const uniqueKey = req.student_id
-        ? `student:${req.student_id}`
-        : `req:${req.id ?? idx}`;
-      entry.seenKeys.add(uniqueKey);
-
-      if (req.created_at) {
-        if (!entry.latestAt || req.created_at > entry.latestAt) {
-          entry.latestAt = req.created_at;
-        }
-      }
-    });
-
-    return Array.from(byOrder.values())
-      .sort((a, b) => a.stopOrder - b.stopOrder)
-      .map((entry) => ({
-        stopOrder: entry.stopOrder,
-        stopName: entry.stopName,
-        waitingCount: entry.seenKeys.size,
-        latestAt: entry.latestAt,
-      }));
-  }, [stops, requests, activeRouteCode]);
+  const visibleRoutes = useMemo(() => {
+    if (isAdmin || driverColMissing || !user?.id) return routes;
+    const assigned = routes.filter((r) => r.driver_id === user.id);
+    return assigned.length > 0 ? assigned : routes;
+  }, [isAdmin, driverColMissing, routes, user?.id]);
 
   const totalWaiting = useMemo(
     () => stopSummaries.reduce((sum, s) => sum + s.waitingCount, 0),
@@ -338,14 +376,16 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
               Student Count
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              See how many students tapped &ldquo;I&apos;m coming&rdquo; at each
-              stop along your route.
+              Live waiting totals per stop for your assigned bus route.
             </p>
           </div>
 
           <button
             type="button"
-            onClick={() => void loadCounts(true)}
+            onClick={() => {
+              void loadRoutes();
+              void loadCounts(true);
+            }}
             disabled={loading || refreshing}
             className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 self-start rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60 whitespace-nowrap shrink-0 sm:self-auto"
           >
@@ -356,6 +396,19 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
             <span>Refresh</span>
           </button>
         </header>
+      </div>
+
+      {/* Privacy notice */}
+      <div className="flex items-start gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950">
+        <ShieldCheck
+          className="mt-0.5 h-4 w-4 shrink-0 text-indigo-700"
+          aria-hidden="true"
+        />
+        <span>
+          Privacy protected: only anonymous counts per stop are returned from
+          the database. Student names, emails, and IDs are never shared with
+          drivers.
+        </span>
       </div>
 
       {error && (
@@ -371,16 +424,18 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
         </div>
       )}
 
-      {tablesMissing && (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-sm text-slate-700">
-          <p className="font-medium text-slate-900">
-            Waiting-student tables are not set up in Supabase yet
+      {migrationMissing && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-sm text-amber-950">
+          <p className="font-medium">
+            Anonymous stop-count RPC is not installed yet
           </p>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Run <span className="font-mono">supabase/migrations/001_tables.sql</span>{' '}
-            and <span className="font-mono">002_security.sql</span> in your
-            Supabase SQL Editor to store stops and live &ldquo;I&apos;m
-            coming&rdquo; counts.
+          <p className="mt-0.5 text-xs text-amber-900">
+            Run{' '}
+            <span className="font-mono">
+              supabase/migrations/010_bus_trips_and_strict_rls.sql
+            </span>{' '}
+            in your Supabase SQL Editor to enable private per-stop counts and
+            trip tracking.
           </p>
         </div>
       )}
@@ -394,16 +449,17 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
           >
             Route
           </label>
-          {routes.length > 0 ? (
+          {visibleRoutes.length > 0 ? (
             <select
               id="count-route"
               value={selectedRouteCode}
               onChange={(event) => setSelectedRouteCode(event.target.value)}
               className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600/20"
             >
-              {routes.map((route) => (
+              {visibleRoutes.map((route) => (
                 <option key={route.code} value={route.code}>
                   {route.code} · {route.name}
+                  {route.bus_number ? ` (${route.bus_number})` : ''}
                 </option>
               ))}
             </select>
@@ -427,11 +483,12 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
           </span>
           <div
             role="tablist"
-            aria-label="Filter boarding requests by time"
-            className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+            aria-label="Filter boarding counts by trip or time"
+            className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1"
           >
             {(
               [
+                { value: 'trip', label: 'Current trip' },
                 { value: '2h', label: 'Last 2 hrs' },
                 { value: 'today', label: 'Today' },
                 { value: 'all', label: 'All' },
@@ -458,6 +515,32 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
           </div>
         </div>
       </div>
+
+      {/* Trip status context bar */}
+      {timeWindow === 'trip' && !loading && !migrationMissing && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-xs ${
+            activeTrip
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-slate-200 bg-slate-50 text-slate-700'
+          }`}
+        >
+          <span>
+            {activeTrip
+              ? `Active trip started at ${new Date(activeTrip.started_at).toLocaleTimeString()}`
+              : `No active trip right now for ${activeRouteCode || 'this route'}. Start a trip to receive new check-ins for this run.`}
+          </span>
+          {!activeTrip && (
+            <button
+              type="button"
+              onClick={() => setTimeWindow('today')}
+              className="cursor-pointer font-medium text-indigo-700 hover:underline whitespace-nowrap"
+            >
+              View today&apos;s counts
+            </button>
+          )}
+        </div>
+      )}
 
       {/* KPI Summary */}
       <section className="grid gap-4 sm:grid-cols-3">
@@ -541,7 +624,7 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
             </p>
             <p className="mt-1 text-xs text-slate-500">
               When students choose a stop and tap &ldquo;I&apos;m coming&rdquo;,
-              the stop counts will appear here automatically.
+              anonymous stop counts will appear here in real time.
             </p>
           </div>
         ) : (

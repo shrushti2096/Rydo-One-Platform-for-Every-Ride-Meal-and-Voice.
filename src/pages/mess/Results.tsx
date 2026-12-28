@@ -46,13 +46,10 @@ interface DishRow {
   active?: boolean | null;
 }
 
-interface VoteRow {
-  id?: string | number;
-  poll_id?: string | null;
-  dish_id?: string | null;
-  dish_name?: string | null;
-  meal_type?: string | null;
-  created_at?: string | null;
+interface VoteTotalRow {
+  dish_id: string | null;
+  meal_type: string | null;
+  vote_count: number | string;
 }
 
 interface RankedDish {
@@ -73,7 +70,8 @@ export default function MessResults({
 }: MessResultsProps) {
   const [polls, setPolls] = useState<VotingPollRow[]>([]);
   const [dishes, setDishes] = useState<DishRow[]>([]);
-  const [votes, setVotes] = useState<VoteRow[]>([]);
+  const [allVoteTotals, setAllVoteTotals] = useState<VoteTotalRow[]>([]);
+  const [latestVoteTotals, setLatestVoteTotals] = useState<VoteTotalRow[]>([]);
 
   const [selectedMeal, setSelectedMeal] = useState<'all' | MealType>('all');
   const [voteScope, setVoteScope] = useState<VoteScope>('all');
@@ -104,7 +102,7 @@ export default function MessResults({
     setError(null);
 
     try {
-      const [pollsRes, dishesRes, votesRes] = await Promise.all([
+      const [pollsRes, dishesRes, allVotesRes] = await Promise.all([
         supabase
           .from('voting_polls')
           .select('id, title, closes_at, is_open')
@@ -115,44 +113,54 @@ export default function MessResults({
           .select('id, name, meal_type, is_veg, active')
           .order('meal_type', { ascending: true })
           .order('name', { ascending: true }),
-        supabase
-          .from('dish_votes')
-          .select('id, poll_id, dish_id, dish_name, meal_type, created_at')
-          .order('created_at', { ascending: false }),
+        supabase.rpc('get_dish_vote_totals', { p_poll_id: null }),
       ]);
+
+      const nextPolls =
+        !pollsRes.error && Array.isArray(pollsRes.data)
+          ? (pollsRes.data as VotingPollRow[])
+          : [];
+      const latestId = nextPolls[0]?.id ?? null;
+      const latestVotesRes = latestId
+        ? await supabase.rpc('get_dish_vote_totals', { p_poll_id: latestId })
+        : { data: [] as VoteTotalRow[], error: null };
 
       const anyMissing =
         isMissingTableError(dishesRes.error) ||
-        isMissingTableError(votesRes.error) ||
         isMissingTableError(pollsRes.error);
       setMissingTables(anyMissing);
 
-      if (anyMissing && isMissingTableError(votesRes.error) && isMissingTableError(dishesRes.error)) {
+      if (anyMissing && isMissingTableError(dishesRes.error)) {
         setPolls([]);
         setDishes([]);
-        setVotes([]);
+        setAllVoteTotals([]);
+        setLatestVoteTotals([]);
         setLastUpdated(new Date());
         return;
       }
 
-      if (votesRes.error && !isMissingTableError(votesRes.error)) {
-        setError(votesRes.error.message || 'Could not load voting results.');
+      if (allVotesRes.error && !isMissingTableError(allVotesRes.error)) {
+        setError(
+          allVotesRes.error.message ||
+            'Could not load voting results. Run 011_voting_and_feedback_security.sql in Supabase.'
+        );
         return;
       }
 
-      setPolls(
-        !pollsRes.error && Array.isArray(pollsRes.data)
-          ? (pollsRes.data as VotingPollRow[])
-          : []
-      );
+      setPolls(nextPolls);
       setDishes(
         !dishesRes.error && Array.isArray(dishesRes.data)
           ? (dishesRes.data as DishRow[])
           : []
       );
-      setVotes(
-        !votesRes.error && Array.isArray(votesRes.data)
-          ? (votesRes.data as VoteRow[])
+      setAllVoteTotals(
+        !allVotesRes.error && Array.isArray(allVotesRes.data)
+          ? (allVotesRes.data as VoteTotalRow[])
+          : []
+      );
+      setLatestVoteTotals(
+        !latestVotesRes.error && Array.isArray(latestVotesRes.data)
+          ? (latestVotesRes.data as VoteTotalRow[])
           : []
       );
       setLastUpdated(new Date());
@@ -185,15 +193,16 @@ export default function MessResults({
         { event: '*', schema: 'public', table: 'dishes' },
         () => void loadResults(true)
       )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'dish_votes' },
-        () => void loadResults(true)
-      )
+      .subscribe();
+
+    const votesChannel = supabase
+      .channel('mess-votes-live')
+      .on('broadcast', { event: 'vote_cast' }, () => void loadResults(true))
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
+      void supabase.removeChannel(votesChannel);
     };
   }, [loadResults]);
 
@@ -215,18 +224,12 @@ export default function MessResults({
   const isVotingClosed =
     latestPoll?.is_open === false || (msRemaining !== null && msRemaining <= 0);
 
-  const scopedVotes = useMemo(() => {
-    if (voteScope === 'latest' && latestPoll) {
-      return votes.filter((v) => v.poll_id === latestPoll.id);
-    }
-    return votes;
-  }, [votes, voteScope, latestPoll]);
+  const scopedTotals = useMemo(
+    () => (voteScope === 'latest' && latestPoll ? latestVoteTotals : allVoteTotals),
+    [voteScope, latestPoll, latestVoteTotals, allVoteTotals]
+  );
 
   const resultsByMeal = useMemo(() => {
-    const dishMeta = new Map<
-      string,
-      { name: string; mealType: MealType; isVeg: boolean | null; active: boolean }
-    >();
     const counts = new Map<string, RankedDish>();
 
     for (const d of dishes) {
@@ -237,8 +240,6 @@ export default function MessResults({
         isVeg: typeof d.is_veg === 'boolean' ? d.is_veg : null,
         active: d.active !== false,
       };
-      dishMeta.set(String(d.id), meta);
-      dishMeta.set(`name:${meta.name.toLowerCase()}`, meta);
 
       // Seed active dishes so staff can also see 0-vote options.
       if (meta.active) {
@@ -253,36 +254,24 @@ export default function MessResults({
       }
     }
 
-    for (const v of scopedVotes) {
-      const idKey =
-        v.dish_id !== null && v.dish_id !== undefined ? String(v.dish_id) : null;
-      const nameClean = v.dish_name?.trim() || '';
-      const meta =
-        (idKey && dishMeta.get(idKey)) ||
-        (nameClean && dishMeta.get(`name:${nameClean.toLowerCase()}`)) ||
-        null;
+    const dishById = new Map(dishes.map((d) => [String(d.id), d]));
 
-      const lookupKey =
-        idKey && counts.has(idKey)
-          ? idKey
-          : meta
-            ? Array.from(counts.entries()).find(
-                ([, item]) => item.name.toLowerCase() === meta.name.toLowerCase()
-              )?.[0] ?? (idKey ?? `name:${meta.name.toLowerCase()}`)
-            : idKey ?? (nameClean ? `name:${nameClean.toLowerCase()}` : '');
+    for (const row of scopedTotals) {
+      if (!row.dish_id) continue;
+      const idKey = String(row.dish_id);
+      const count = Number(row.vote_count) || 0;
+      const dish = dishById.get(idKey);
 
-      if (!lookupKey) continue;
-
-      const existing = counts.get(lookupKey) ?? {
-        key: lookupKey,
-        name: meta?.name || nameClean || 'Unnamed dish',
-        mealType: meta?.mealType || normalizeMealType(v.meal_type),
-        isVeg: meta?.isVeg ?? null,
+      const existing = counts.get(idKey) ?? {
+        key: idKey,
+        name: dish?.name?.trim() || 'Removed dish',
+        mealType: normalizeMealType(dish?.meal_type ?? row.meal_type),
+        isVeg: typeof dish?.is_veg === 'boolean' ? dish.is_veg : null,
         votes: 0,
-        active: meta?.active ?? false,
+        active: dish?.active !== false,
       };
-      existing.votes += 1;
-      counts.set(lookupKey, existing);
+      existing.votes += count;
+      counts.set(idKey, existing);
     }
 
     const grouped: Record<
@@ -311,7 +300,7 @@ export default function MessResults({
     }
 
     return grouped;
-  }, [dishes, scopedVotes]);
+  }, [dishes, scopedTotals]);
 
   const summary = useMemo(() => {
     let totalVotes = 0;
@@ -333,10 +322,15 @@ export default function MessResults({
     return { totalVotes, mealsWithVotes, topDish };
   }, [resultsByMeal]);
 
-  const latestPollVoteCount = useMemo(() => {
-    if (!latestPoll) return 0;
-    return votes.filter((v) => v.poll_id === latestPoll.id).length;
-  }, [votes, latestPoll]);
+  const allVotesCount = useMemo(
+    () => allVoteTotals.reduce((sum, row) => sum + (Number(row.vote_count) || 0), 0),
+    [allVoteTotals]
+  );
+
+  const latestPollVoteCount = useMemo(
+    () => latestVoteTotals.reduce((sum, row) => sum + (Number(row.vote_count) || 0), 0),
+    [latestVoteTotals]
+  );
 
   async function handleCopySql() {
     try {
@@ -654,7 +648,7 @@ export default function MessResults({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              All votes ({votes.length})
+              All votes ({allVotesCount})
             </button>
             <button
               type="button"
@@ -681,7 +675,7 @@ export default function MessResults({
             />
           ))}
         </div>
-      ) : dishes.length === 0 && scopedVotes.length === 0 ? (
+      ) : dishes.length === 0 && scopedTotals.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
           <Vote className="mx-auto h-7 w-7 text-slate-400" aria-hidden="true" />
           <h2 className="mt-3 text-base font-semibold text-slate-900">

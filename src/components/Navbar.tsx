@@ -5,13 +5,18 @@ export type NavTarget =
   | 'live-bus'
   | 'mess-menu'
   | 'driver-students'
+  | 'mess-demand'
   | 'mess-dishes'
   | 'mess-results'
   | 'mess-publish'
+  | 'mess-complaints'
   | 'mess-feedback'
+  | 'coordinator-complaints'
+  | 'coordinator-feedback'
   | 'warden-complaints'
   | 'warden-feedback'
   | 'admin-users'
+  | 'admin-buses'
   | 'complaint-board'
   | 'track-complaint'
   | 'profile'
@@ -47,10 +52,24 @@ export function Navbar({
             : []),
           ...(userRole === 'mess'
             ? [
+                { target: 'mess-demand' as const, label: 'Demand' },
                 { target: 'mess-dishes' as const, label: 'Dishes' },
                 { target: 'mess-results' as const, label: 'Results' },
                 { target: 'mess-publish' as const, label: 'Publish' },
+                { target: 'mess-complaints' as const, label: 'Complaints' },
                 { target: 'mess-feedback' as const, label: 'Feedback' },
+              ]
+            : []),
+          ...(userRole === 'coordinator'
+            ? [
+                {
+                  target: 'coordinator-complaints' as const,
+                  label: 'Bus Complaints',
+                },
+                {
+                  target: 'coordinator-feedback' as const,
+                  label: 'Feedback',
+                },
               ]
             : []),
           ...(userRole === 'warden'
@@ -60,7 +79,10 @@ export function Navbar({
               ]
             : []),
           ...(userRole === 'admin'
-            ? [{ target: 'admin-users' as const, label: 'Users' }]
+            ? [
+                { target: 'admin-users' as const, label: 'Users' },
+                { target: 'admin-buses' as const, label: 'Buses' },
+              ]
             : []),
           { target: 'complaint-board', label: 'Board' },
           { target: 'profile', label: 'My Profile' },

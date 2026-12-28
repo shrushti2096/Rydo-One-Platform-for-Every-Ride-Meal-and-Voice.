@@ -56,9 +56,10 @@ interface RawDishRow {
   active?: boolean | null;
 }
 
-interface RawVoteRow {
-  dish_id?: string | number | null;
-  dish_name?: string | null;
+interface VoteTotalRow {
+  dish_id: string | null;
+  meal_type: string | null;
+  vote_count: number | string;
 }
 
 export default function Dishes({ onBackToHome }: DishesProps) {
@@ -129,7 +130,7 @@ export default function Dishes({ onBackToHome }: DishesProps) {
           .order('closes_at', { ascending: false })
           .limit(1)
           .maybeSingle(),
-        supabase.from('dish_votes').select('dish_id, dish_name'),
+        supabase.rpc('get_dish_vote_totals', { p_poll_id: null }),
       ]);
 
       const noDishesTable = isMissingTableError(dishesRes.error);
@@ -182,13 +183,11 @@ export default function Dishes({ onBackToHome }: DishesProps) {
 
       if (!votesRes.error && Array.isArray(votesRes.data)) {
         const map: Record<string, number> = {};
-        for (const row of votesRes.data as RawVoteRow[]) {
-          const key =
-            row.dish_id !== null && row.dish_id !== undefined
-              ? String(row.dish_id)
-              : row.dish_name?.trim().toLowerCase() ?? '';
-          if (!key) continue;
-          map[key] = (map[key] ?? 0) + 1;
+        for (const row of votesRes.data as VoteTotalRow[]) {
+          if (!row.dish_id) continue;
+          const idKey = String(row.dish_id);
+          const count = Number(row.vote_count) || 0;
+          map[idKey] = (map[idKey] ?? 0) + count;
         }
         setVoteCounts(map);
       }
@@ -222,15 +221,16 @@ export default function Dishes({ onBackToHome }: DishesProps) {
         { event: '*', schema: 'public', table: 'voting_polls' },
         () => void loadData(true)
       )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'dish_votes' },
-        () => void loadData(true)
-      )
+      .subscribe();
+
+    const votesChannel = supabase
+      .channel('mess-votes-live')
+      .on('broadcast', { event: 'vote_cast' }, () => void loadData(true))
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
+      void supabase.removeChannel(votesChannel);
     };
   }, [loadData]);
 
@@ -969,9 +969,7 @@ export default function Dishes({ onBackToHome }: DishesProps) {
               const isEditing = editingId === dish.id;
               const isDeleting = confirmDeleteId === dish.id;
               const busy = busyId === dish.id;
-              const dishVotes =
-                (voteCounts[dish.id] ?? 0) +
-                (voteCounts[dish.name.toLowerCase()] ?? 0);
+              const dishVotes = voteCounts[dish.id] ?? 0;
 
               if (isEditing) {
                 return (

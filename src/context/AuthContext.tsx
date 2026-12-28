@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
+import { disableBusPushNotifications } from '../lib/push';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   VALID_USER_ROLES,
@@ -254,6 +255,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    // Remove this device's push subscription while the JWT is still valid under RLS
+    if (isSupabaseConfigured) {
+      await disableBusPushNotifications(user?.id).catch(() => undefined);
+    }
+
     try {
       window.sessionStorage.removeItem('smart-hostel-access-token');
     } catch {
@@ -269,7 +275,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
     setUser(null);
     setProfileError(null);
-  }, []);
+  }, [user?.id]);
 
   const refreshProfile = useCallback(async (): Promise<UserProfile | null> => {
     const {

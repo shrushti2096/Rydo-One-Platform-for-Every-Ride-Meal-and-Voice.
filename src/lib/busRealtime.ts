@@ -10,11 +10,19 @@ export interface BusBroadcastLocation {
 
 export interface BusTripStoppedPayload {
   route_code: string;
+  trip_id?: string | null;
   stopped_at: string;
+}
+
+export interface BusBoardingChangedPayload {
+  route_code: string;
+  trip_id?: string | null;
+  changed_at: string;
 }
 
 export const BUS_LOCATION_EVENT = 'location';
 export const BUS_TRIP_STOPPED_EVENT = 'trip_stopped';
+export const BUS_BOARDING_CHANGED_EVENT = 'boarding_changed';
 
 export function getBusChannelName(routeCode: string): string {
   return `bus-live:${routeCode.trim()}`;

@@ -13,11 +13,13 @@ import {
   Utensils,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { isMissingColumnError, isMissingTableError } from '../../lib/complaints';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { ROLE_LABELS, VALID_USER_ROLES, type UserRole } from '../../types';
 
 interface AdminDashboardProps {
   onManageUsers?: () => void;
+  onManageBusRoutes?: () => void;
   onOpenProfile?: () => void;
   onOpenBoard?: () => void;
   onSignOut?: () => void;
@@ -47,7 +49,7 @@ const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   student: 'Hostel residents',
   driver: 'Campus bus drivers',
   mess: 'Mess kitchen & menu staff',
-  coordinator: 'Floor & committee coordinators',
+  coordinator: 'Bus coordinators',
   warden: 'Hostel wardens',
   admin: 'System administrators',
 };
@@ -64,6 +66,7 @@ function normalizeRole(rawRole: string | null | undefined): UserRole | null {
 
 export default function AdminDashboard({
   onManageUsers,
+  onManageBusRoutes,
   onOpenProfile,
   onOpenBoard,
 }: AdminDashboardProps) {
@@ -71,6 +74,14 @@ export default function AdminDashboard({
   const [counts, setCounts] = useState<RoleCounts>(EMPTY_COUNTS);
   const [totalUsers, setTotalUsers] = useState(0);
   const [unassignedCount, setUnassignedCount] = useState(0);
+  const [deactivatedCount, setDeactivatedCount] = useState(0);
+  const [busStats, setBusStats] = useState({
+    totalRoutes: 0,
+    activeRoutes: 0,
+    assignedDrivers: 0,
+    totalStops: 0,
+    liveTracking: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,13 +97,18 @@ export default function AdminDashboard({
 
     setLoading(true);
     try {
-      const { data, error: queryError } = await supabase
-        .from('profiles')
-        .select('id, role');
+      const [profilesRes, routesFullRes, stopsRes, locationsRes, deactivatedRes] =
+        await Promise.all([
+          supabase.from('profiles').select('id, role'),
+          supabase.from('bus_routes').select('code, active, driver_id, driver_name'),
+          supabase.from('bus_stops').select('route_code'),
+          supabase.from('bus_locations').select('route_code'),
+          supabase.from('deactivated_users').select('user_id'),
+        ]);
 
-      if (queryError) {
+      if (profilesRes.error) {
         setError(
-          queryError.message ||
+          profilesRes.error.message ||
             'Could not load user counts. Make sure your admin account has permission to read profiles.'
         );
         return;
@@ -101,7 +117,7 @@ export default function AdminDashboard({
       const nextCounts: RoleCounts = { ...EMPTY_COUNTS };
       let unknown = 0;
 
-      for (const row of data ?? []) {
+      for (const row of profilesRes.data ?? []) {
         const role = normalizeRole((row as { role?: string | null }).role);
         if (role) {
           nextCounts[role] += 1;
@@ -111,8 +127,45 @@ export default function AdminDashboard({
       }
 
       setCounts(nextCounts);
-      setTotalUsers((data ?? []).length);
+      setTotalUsers((profilesRes.data ?? []).length);
       setUnassignedCount(unknown);
+      setDeactivatedCount(
+        !deactivatedRes.error && Array.isArray(deactivatedRes.data)
+          ? deactivatedRes.data.length
+          : 0
+      );
+
+      let routeRows: Array<{
+        active?: boolean | null;
+        driver_id?: string | null;
+        driver_name?: string | null;
+      }> = [];
+
+      if (!routesFullRes.error) {
+        routeRows = (routesFullRes.data ?? []) as typeof routeRows;
+      } else if (isMissingColumnError(routesFullRes.error)) {
+        const basicRoutesRes = await supabase
+          .from('bus_routes')
+          .select('code, active');
+        if (!basicRoutesRes.error && Array.isArray(basicRoutesRes.data)) {
+          routeRows = basicRoutesRes.data as typeof routeRows;
+        }
+      } else if (!isMissingTableError(routesFullRes.error)) {
+        routeRows = [];
+      }
+
+      setBusStats({
+        totalRoutes: routeRows.length,
+        activeRoutes: routeRows.filter((r) => r.active !== false).length,
+        assignedDrivers: routeRows.filter((r) => Boolean(r.driver_id || r.driver_name))
+          .length,
+        totalStops:
+          !stopsRes.error && Array.isArray(stopsRes.data) ? stopsRes.data.length : 0,
+        liveTracking:
+          !locationsRes.error && Array.isArray(locationsRes.data)
+            ? locationsRes.data.length
+            : 0,
+      });
     } catch {
       setError('Unable to reach Supabase right now. Check your connection and try again.');
     } finally {
@@ -122,6 +175,38 @@ export default function AdminDashboard({
 
   useEffect(() => {
     void loadCounts();
+  }, [loadCounts]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+
+    const channel = supabase
+      .channel('admin-dashboard-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'profiles' },
+        () => void loadCounts()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bus_routes' },
+        () => void loadCounts()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bus_stops' },
+        () => void loadCounts()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bus_locations' },
+        () => void loadCounts()
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [loadCounts]);
 
   const staffTotal =
@@ -161,6 +246,17 @@ export default function AdminDashboard({
             <span>Refresh</span>
           </button>
 
+          {onManageBusRoutes && (
+            <button
+              type="button"
+              onClick={onManageBusRoutes}
+              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+            >
+              <Bus className="h-4 w-4" aria-hidden="true" />
+              <span>Buses &amp; Routes</span>
+            </button>
+          )}
+
           {onManageUsers && (
             <button
               type="button"
@@ -187,8 +283,8 @@ export default function AdminDashboard({
         </div>
       )}
 
-      {/* KPI Summary */}
-      <section className="grid gap-4 sm:grid-cols-3">
+      {/* KPI Summary: Users & Buses */}
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-xs font-medium text-slate-500">Total Users</p>
           <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
@@ -198,8 +294,10 @@ export default function AdminDashboard({
               totalUsers
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            All registered profiles
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {deactivatedCount > 0
+              ? `${deactivatedCount} deactivated`
+              : 'All registered profiles'}
           </p>
         </div>
 
@@ -212,22 +310,38 @@ export default function AdminDashboard({
               counts.student
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Active resident accounts
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {staffTotal} staff &amp; admins
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Staff &amp; Admins</p>
+          <p className="text-xs font-medium text-slate-500">Buses &amp; Routes</p>
           <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
             {loading ? (
               <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
             ) : (
-              staffTotal
+              busStats.totalRoutes
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Drivers, mess, wardens, coordinators &amp; admins
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {busStats.activeRoutes} active · {busStats.totalStops} stops
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">Drivers Assigned</p>
+          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+            {loading ? (
+              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+            ) : (
+              busStats.assignedDrivers
+            )}
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {busStats.liveTracking > 0
+              ? `${busStats.liveTracking} sharing live GPS`
+              : `${counts.driver} driver accounts`}
           </p>
         </div>
       </section>
@@ -299,7 +413,7 @@ export default function AdminDashboard({
       </section>
 
       {/* Quick Actions */}
-      <section className="grid gap-4 sm:grid-cols-3">
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {onManageUsers && (
           <button
             type="button"
@@ -311,7 +425,25 @@ export default function AdminDashboard({
                 Manage Users
               </p>
               <p className="mt-0.5 text-xs text-slate-600">
-                Add students and staff or update roles
+                Add, edit, deactivate &amp; assign roles
+              </p>
+            </div>
+            <ArrowRight className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+          </button>
+        )}
+
+        {onManageBusRoutes && (
+          <button
+            type="button"
+            onClick={onManageBusRoutes}
+            className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                Buses &amp; Routes
+              </p>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Set up buses, stops &amp; assign drivers
               </p>
             </div>
             <ArrowRight className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />

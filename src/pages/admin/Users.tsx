@@ -6,12 +6,16 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Pencil,
   RefreshCw,
   Search,
+  UserCheck,
   UserPlus,
+  UserX,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { isMissingTableError } from '../../lib/complaints';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import {
   ROLE_LABELS,
@@ -75,7 +79,10 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'deactivated'>('all');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [deactivatedIds, setDeactivatedIds] = useState<Set<string>>(() => new Set());
+  const [deactivationTableMissing, setDeactivationTableMissing] = useState(false);
 
   // Add user modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -91,6 +98,18 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  // Edit user modal state
+  const [editingUser, setEditingUser] = useState<ProfileRow | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('student');
+  const [editStudentId, setEditStudentId] = useState('');
+  const [editHostel, setEditHostel] = useState('');
+  const [editRoomNumber, setEditRoomNumber] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editFormError, setEditFormError] = useState<string | null>(null);
+  const [confirmDeactivateId, setConfirmDeactivateId] = useState<string | null>(null);
+
   const loadUsers = useCallback(async () => {
     setLoadError(null);
     if (!isSupabaseConfigured) {
@@ -103,20 +122,37 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
 
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, full_name, role, student_id, hostel, room_number, phone')
-        .order('full_name', { ascending: true });
+      const [profilesRes, deactivatedRes] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('id, full_name, role, student_id, hostel, room_number, phone')
+          .order('full_name', { ascending: true }),
+        supabase.from('deactivated_users').select('user_id'),
+      ]);
 
-      if (error) {
+      if (profilesRes.error) {
         setLoadError(
-          error.message ||
+          profilesRes.error.message ||
             'Could not load users. Verify your admin role has permission to read profiles.'
         );
         return;
       }
 
-      setRows((data ?? []) as ProfileRow[]);
+      if (deactivatedRes.error) {
+        if (isMissingTableError(deactivatedRes.error)) {
+          setDeactivationTableMissing(true);
+        }
+        setDeactivatedIds(new Set());
+      } else {
+        setDeactivationTableMissing(false);
+        const ids = new Set<string>();
+        for (const r of (deactivatedRes.data ?? []) as Array<{ user_id?: string | null }>) {
+          if (r.user_id) ids.add(r.user_id);
+        }
+        setDeactivatedIds(ids);
+      }
+
+      setRows((profilesRes.data ?? []) as ProfileRow[]);
     } catch {
       setLoadError(
         'Unable to reach Supabase right now. Check your connection and try again.'
@@ -131,23 +167,27 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
   }, [loadUsers]);
 
   useEffect(() => {
-    if (!modalOpen) return;
+    if (!modalOpen && !editingUser) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !creating) {
+      if (event.key === 'Escape' && !creating && !savingEdit) {
         setModalOpen(false);
+        setEditingUser(null);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen, creating]);
+  }, [modalOpen, editingUser, creating, savingEdit]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rows.filter((row) => {
       const normalized = normalizeRole(row.role);
+      const isDeactivated = deactivatedIds.has(row.id);
       if (roleFilter !== 'all' && normalized !== roleFilter) {
         return false;
       }
+      if (statusFilter === 'active' && isDeactivated) return false;
+      if (statusFilter === 'deactivated' && !isDeactivated) return false;
       if (!q) return true;
       return [
         row.full_name,
@@ -160,7 +200,7 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(q));
     });
-  }, [rows, searchQuery, roleFilter]);
+  }, [rows, searchQuery, roleFilter, statusFilter, deactivatedIds]);
 
   function openAddModal() {
     setFormError(null);
@@ -215,6 +255,148 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
       setBannerError(
         'Unable to reach Supabase right now. Check your connection and try again.'
       );
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  function openEditModal(target: ProfileRow) {
+    setEditFormError(null);
+    setEditingUser(target);
+    setEditFullName(target.full_name ?? '');
+    setEditRole(normalizeRole(target.role));
+    setEditStudentId(target.student_id ?? '');
+    setEditHostel(target.hostel ?? '');
+    setEditRoomNumber(target.room_number ?? '');
+    setEditPhone(target.phone ?? '');
+  }
+
+  async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingUser) return;
+    setEditFormError(null);
+    setBannerError(null);
+    setBannerSuccess(null);
+
+    const trimmedName = editFullName.trim();
+    if (!trimmedName) {
+      setEditFormError('Full name cannot be empty.');
+      return;
+    }
+
+    const isSelf = Boolean(currentAdmin && editingUser.id === currentAdmin.id);
+    setSavingEdit(true);
+    try {
+      const payload: Record<string, unknown> = {
+        full_name: trimmedName,
+        student_id: editStudentId.trim() || null,
+        hostel: editHostel.trim() || null,
+        room_number: editRoomNumber.trim() || null,
+        phone: editPhone.trim() || null,
+      };
+      if (!isSelf) {
+        payload.role = editRole;
+      }
+
+      const { error } = await supabase
+        .from('profiles')
+        .update(payload)
+        .eq('id', editingUser.id);
+
+      if (error) {
+        setEditFormError(error.message || 'Could not update user profile.');
+        return;
+      }
+
+      setRows((prev) =>
+        prev.map((row) =>
+          row.id === editingUser.id
+            ? {
+                ...row,
+                full_name: trimmedName,
+                role: isSelf ? row.role : editRole,
+                student_id: editStudentId.trim() || null,
+                hostel: editHostel.trim() || null,
+                room_number: editRoomNumber.trim() || null,
+                phone: editPhone.trim() || null,
+              }
+            : row
+        )
+      );
+      setEditingUser(null);
+      setBannerSuccess(`Updated details for ${trimmedName}.`);
+    } catch {
+      setEditFormError('Unable to reach Supabase right now. Try again.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleToggleDeactivation(target: ProfileRow) {
+    if (currentAdmin && target.id === currentAdmin.id) {
+      setBannerError('You cannot deactivate your own admin account.');
+      return;
+    }
+    setBannerError(null);
+    setBannerSuccess(null);
+    setUpdatingId(target.id);
+
+    const currentlyDeactivated = deactivatedIds.has(target.id);
+
+    try {
+      if (currentlyDeactivated) {
+        const { error } = await supabase
+          .from('deactivated_users')
+          .delete()
+          .eq('user_id', target.id);
+
+        if (error) {
+          if (isMissingTableError(error)) {
+            setDeactivationTableMissing(true);
+            setBannerError(
+              'Run supabase/migrations/008_admin_buses_and_users.sql in Supabase SQL Editor to enable account deactivation.'
+            );
+            return;
+          }
+          setBannerError(error.message || 'Could not reactivate account.');
+          return;
+        }
+
+        setDeactivatedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(target.id);
+          return next;
+        });
+        setBannerSuccess(`Reactivated ${target.full_name || 'user'}.`);
+      } else {
+        const { error } = await supabase.from('deactivated_users').upsert({
+          user_id: target.id,
+          deactivated_by: currentAdmin?.id ?? null,
+          deactivated_at: new Date().toISOString(),
+        });
+
+        if (error) {
+          if (isMissingTableError(error)) {
+            setDeactivationTableMissing(true);
+            setBannerError(
+              'Run supabase/migrations/008_admin_buses_and_users.sql in Supabase SQL Editor to enable account deactivation.'
+            );
+            return;
+          }
+          setBannerError(error.message || 'Could not deactivate account.');
+          return;
+        }
+
+        setDeactivatedIds((prev) => {
+          const next = new Set(prev);
+          next.add(target.id);
+          return next;
+        });
+        setConfirmDeactivateId(null);
+        setBannerSuccess(`Deactivated ${target.full_name || 'user'}.`);
+      }
+    } catch {
+      setBannerError('Unable to reach Supabase right now. Try again.');
     } finally {
       setUpdatingId(null);
     }
@@ -306,7 +488,7 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
               Manage Users
             </h1>
             <p className="mt-1 text-sm text-slate-600 tabular-nums">
-              Add students and staff accounts and assign their roles.{' '}
+              Add, edit, deactivate accounts, and assign roles.{' '}
               {!loading && `${rows.length} total profile${rows.length === 1 ? '' : 's'}.`}
             </p>
           </div>
@@ -394,7 +576,26 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
             </option>
           ))}
         </select>
+
+        <select
+          aria-label="Filter by status"
+          value={statusFilter}
+          onChange={(event) =>
+            setStatusFilter(event.target.value as 'all' | 'active' | 'deactivated')
+          }
+          className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600/20"
+        >
+          <option value="all">All statuses</option>
+          <option value="active">Active</option>
+          <option value="deactivated">Deactivated</option>
+        </select>
       </div>
+
+      {deactivationTableMissing && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          Run <span className="font-mono">008_admin_buses_and_users.sql</span> in your Supabase SQL Editor to enable account deactivation status (without modifying <span className="font-mono">public.profiles</span>).
+        </div>
+      )}
 
       {/* Users Table */}
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -426,7 +627,9 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
                   <th className="px-5 py-3">Student ID</th>
                   <th className="px-5 py-3">Hostel / Room</th>
                   <th className="px-5 py-3">Phone</th>
+                  <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3">Role</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -434,9 +637,16 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
                   const rowRole = normalizeRole(row.role);
                   const isSelf = Boolean(currentAdmin && row.id === currentAdmin.id);
                   const isUpdating = updatingId === row.id;
+                  const isDeactivated = deactivatedIds.has(row.id);
+                  const confirming = confirmDeactivateId === row.id;
 
                   return (
-                    <tr key={row.id} className="hover:bg-slate-50/60">
+                    <tr
+                      key={row.id}
+                      className={
+                        isDeactivated ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50/60'
+                      }
+                    >
                       <td className="px-5 py-3.5">
                         <div className="font-medium text-slate-900">
                           {row.full_name?.trim() || 'Unnamed user'}
@@ -469,6 +679,17 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
                         {row.phone || '—'}
                       </td>
                       <td className="px-5 py-3.5">
+                        <span
+                          className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${
+                            isDeactivated
+                              ? 'border border-rose-200 bg-rose-50 text-rose-700'
+                              : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {isDeactivated ? 'Deactivated' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5">
                         <div className="flex items-center gap-2">
                           <select
                             aria-label={`Role for ${row.full_name || 'user'}`}
@@ -493,6 +714,62 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
                               className="h-3.5 w-3.5 animate-spin text-indigo-700"
                               aria-hidden="true"
                             />
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isUpdating}
+                            onClick={() => openEditModal(row)}
+                            className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+
+                          {!isSelf && (
+                            isDeactivated ? (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() => void handleToggleDeactivation(row)}
+                                className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                              >
+                                <UserCheck className="h-3 w-3" aria-hidden="true" />
+                                <span>Activate</span>
+                              </button>
+                            ) : confirming ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => void handleToggleDeactivation(row)}
+                                  className="inline-flex min-h-[32px] cursor-pointer items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => setConfirmDeactivateId(null)}
+                                  className="inline-flex min-h-[32px] cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() => setConfirmDeactivateId(row.id)}
+                                className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                              >
+                                <UserX className="h-3 w-3" aria-hidden="true" />
+                                <span>Deactivate</span>
+                              </button>
+                            )
                           )}
                         </div>
                       </td>
@@ -776,6 +1053,189 @@ export default function AdminUsers({ onBackToDashboard }: AdminUsersProps) {
                       <span>Create user</span>
                     </>
                   )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit User Modal */}
+      {editingUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-user-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !savingEdit) {
+              setEditingUser(null);
+            }
+          }}
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
+              <div>
+                <h2 id="edit-user-title" className="text-lg font-semibold text-slate-900">
+                  Edit User
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Update profile details and role assignment.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                disabled={savingEdit}
+                aria-label="Close modal"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} noValidate className="mt-5 space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="edit-user-name"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    Full name
+                  </label>
+                  <input
+                    id="edit-user-name"
+                    type="text"
+                    required
+                    disabled={savingEdit}
+                    value={editFullName}
+                    onChange={(event) => setEditFullName(event.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="edit-user-role"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    Role
+                  </label>
+                  <select
+                    id="edit-user-role"
+                    disabled={
+                      savingEdit ||
+                      Boolean(currentAdmin && editingUser.id === currentAdmin.id)
+                    }
+                    value={editRole}
+                    onChange={(event) => setEditRole(event.target.value as UserRole)}
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100"
+                  >
+                    {VALID_USER_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="edit-user-student-id"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    Student ID
+                  </label>
+                  <input
+                    id="edit-user-student-id"
+                    type="text"
+                    disabled={savingEdit}
+                    value={editStudentId}
+                    onChange={(event) => setEditStudentId(event.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 tabular-nums"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="edit-user-hostel"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    Hostel
+                  </label>
+                  <input
+                    id="edit-user-hostel"
+                    type="text"
+                    disabled={savingEdit}
+                    value={editHostel}
+                    onChange={(event) => setEditHostel(event.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="edit-user-room"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    Room number
+                  </label>
+                  <input
+                    id="edit-user-room"
+                    type="text"
+                    disabled={savingEdit}
+                    value={editRoomNumber}
+                    onChange={(event) => setEditRoomNumber(event.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 tabular-nums"
+                  />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label
+                    htmlFor="edit-user-phone"
+                    className="block text-sm font-medium text-slate-800"
+                  >
+                    Phone number
+                  </label>
+                  <input
+                    id="edit-user-phone"
+                    type="tel"
+                    disabled={savingEdit}
+                    value={editPhone}
+                    onChange={(event) => setEditPhone(event.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {editFormError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                  <span>{editFormError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  disabled={savingEdit}
+                  className="min-h-[40px] cursor-pointer rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {savingEdit && (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>Save changes</span>
                 </button>
               </div>
             </form>

@@ -11,6 +11,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import { FeedbackSummaryPanel } from '../../components/FeedbackSummaryPanel';
 import { isMissingTableError } from '../../lib/complaints';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
@@ -368,6 +369,11 @@ export default function WardenFeedback({
           </button>
         </div>
       )}
+
+      <FeedbackSummaryPanel
+        category="general"
+        scopeLabel="General hostel feedback"
+      />
 
       {/* Summary KPIs */}
       <section

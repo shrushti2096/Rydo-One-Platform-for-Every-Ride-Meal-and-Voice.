@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  CheckCircle2,
   Eye,
+  EyeOff,
+  Loader2,
   MessageSquare,
   RefreshCw,
   Search,
@@ -14,6 +17,7 @@ import { useAuth } from '../../hooks/useAuth';
 import {
   formatRoleLabel,
   getComplaintDomain,
+  isMissingColumnError,
   isMissingTableError,
   parseStatus,
   type ComplaintDomain,
@@ -77,17 +81,25 @@ export default function ComplaintBoard({
 }: ComplaintBoardProps) {
   const { user } = useAuth();
   const isWarden = user?.role === 'warden';
+  const isMess = user?.role === 'mess';
+  const isCoordinator = user?.role === 'coordinator';
+  const isAdmin = user?.role === 'admin';
 
   const [complaints, setComplaints] = useState<PublicComplaint[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const [scopeFilter, setScopeFilter] = useState<'all' | ComplaintDomain>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | ComplaintStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const [hidingId, setHidingId] = useState<string | null>(null);
+  const [hideReason, setHideReason] = useState('');
+  const [hideBusyId, setHideBusyId] = useState<string | null>(null);
 
   const loadBoard = useCallback(async (isManualRefresh = false) => {
     if (!isSupabaseConfigured) {
@@ -274,6 +286,67 @@ export default function ComplaintBoard({
     setSearchQuery('');
   }
 
+  async function handleConfirmHide(item: PublicComplaint) {
+    if (!isAdmin) return;
+    setHideBusyId(item.id);
+    setError(null);
+    setNotice(null);
+
+    const reason =
+      hideReason.trim() || 'Hidden by admin for violating community guidelines.';
+    const nowIso = new Date().toISOString();
+
+    try {
+      const { error: updateErr } = await supabase
+        .from('complaints')
+        .update({
+          is_public: false,
+          approved: false,
+          rejection_reason: reason,
+          updated_at: nowIso,
+        })
+        .eq('id', item.id)
+        .eq('is_sensitive', false);
+
+      if (updateErr) {
+        if (isMissingColumnError(updateErr)) {
+          const retry = await supabase
+            .from('complaints')
+            .update({
+              is_public: false,
+              approved: false,
+              updated_at: nowIso,
+            })
+            .eq('id', item.id);
+          if (retry.error) {
+            throw new Error(
+              retry.error.message ||
+                'Run 009_admin_hide_complaints.sql in Supabase SQL Editor to let admins hide abusive posts.'
+            );
+          }
+        } else {
+          throw new Error(
+            updateErr.message ||
+              'Could not hide this post. Make sure 009_admin_hide_complaints.sql has been run in Supabase.'
+          );
+        }
+      }
+
+      setComplaints((prev) => prev.filter((c) => c.id !== item.id));
+      setHidingId(null);
+      setHideReason('');
+      setNotice(`Hidden "${item.title}" from the public Complaint Board.`);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not hide this post from the Complaint Board.'
+      );
+    } finally {
+      setHideBusyId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -333,8 +406,37 @@ export default function ComplaintBoard({
               Bus and mess complaints are <span className="font-semibold text-slate-900">view only</span> for the warden.
             </>
           )}
+          {isAdmin && (
+            <>
+              {' '}
+              As an <span className="font-semibold text-slate-900">Admin</span>, you can hide abusive posts from the public board.
+            </>
+          )}
         </span>
       </div>
+
+      {notice && (
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+        >
+          <span className="flex items-start gap-2">
+            <CheckCircle2
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+              aria-hidden="true"
+            />
+            <span>{notice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss message"
+            className="cursor-pointer text-emerald-700 hover:text-emerald-900"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div
@@ -350,19 +452,33 @@ export default function ComplaintBoard({
       )}
 
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-        {isWarden && (
+        {(isWarden || isMess || isCoordinator) && (
           <div
             role="tablist"
             aria-label="Filter complaints by area"
             className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1"
           >
             {(
-              [
-                { value: 'all', label: 'All Approved' },
-                { value: 'room_other', label: 'Room & Other' },
-                { value: 'bus', label: 'Bus (View only)' },
-                { value: 'mess', label: 'Mess (View only)' },
-              ] as const
+              isWarden
+                ? ([
+                    { value: 'all', label: 'All Approved' },
+                    { value: 'room_other', label: 'Room & Other' },
+                    { value: 'bus', label: 'Bus (View only)' },
+                    { value: 'mess', label: 'Mess (View only)' },
+                  ] as const)
+                : isCoordinator
+                  ? ([
+                      { value: 'all', label: 'All Approved' },
+                      { value: 'bus', label: 'Bus' },
+                      { value: 'room_other', label: 'Room & Other' },
+                      { value: 'mess', label: 'Mess' },
+                    ] as const)
+                  : ([
+                      { value: 'all', label: 'All Approved' },
+                      { value: 'mess', label: 'Mess' },
+                      { value: 'room_other', label: 'Room & Other' },
+                      { value: 'bus', label: 'Bus' },
+                    ] as const)
             ).map((option) => {
               const active = scopeFilter === option.value;
               return (
@@ -592,20 +708,86 @@ export default function ComplaintBoard({
                 {item.description}
               </p>
 
-              {isWarden &&
-                item.domain === 'room_other' &&
-                onOpenComplaintDetails && (
-                  <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
+              {isAdmin && hidingId === item.id && (
+                <div className="mt-4 space-y-2.5 rounded-lg border border-rose-200 bg-rose-50/70 p-4">
+                  <label
+                    htmlFor={`admin-hide-reason-${item.id}`}
+                    className="block text-xs font-medium text-rose-900"
+                  >
+                    Hide this post from the public board (optional reason)
+                  </label>
+                  <input
+                    id={`admin-hide-reason-${item.id}`}
+                    type="text"
+                    maxLength={300}
+                    value={hideReason}
+                    onChange={(event) => setHideReason(event.target.value)}
+                    placeholder="e.g., Abusive language or personal attack"
+                    className="min-h-[38px] w-full rounded-lg border border-rose-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:outline-none"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onOpenComplaintDetails(item.id)}
-                      className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      disabled={hideBusyId === item.id}
+                      onClick={() => void handleConfirmHide(item)}
+                      className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      <span>Open details &amp; reply</span>
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      {hideBusyId === item.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>Confirm hide</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={hideBusyId === item.id}
+                      onClick={() => {
+                        setHidingId(null);
+                        setHideReason('');
+                      }}
+                      className="inline-flex min-h-[36px] cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
                     </button>
                   </div>
-                )}
+                </div>
+              )}
+
+              {((((isWarden && item.domain === 'room_other') ||
+                (isMess && item.domain === 'mess') ||
+                (isCoordinator && item.domain === 'bus')) &&
+                onOpenComplaintDetails) ||
+                (isAdmin && hidingId !== item.id)) && (
+                <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+                  {isAdmin && hidingId !== item.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHidingId(item.id);
+                        setHideReason('');
+                      }}
+                      className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50 whitespace-nowrap"
+                    >
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Hide from board</span>
+                    </button>
+                  )}
+                  {((isWarden && item.domain === 'room_other') ||
+                    (isMess && item.domain === 'mess') ||
+                    (isCoordinator && item.domain === 'bus')) &&
+                    onOpenComplaintDetails && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenComplaintDetails(item.id)}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <span>Open details &amp; reply</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                </div>
+              )}
 
               {(item.resolutionNote || item.replies.length > 0) && (
                 <div className="mt-4 space-y-3 border-t border-slate-200 pt-4">

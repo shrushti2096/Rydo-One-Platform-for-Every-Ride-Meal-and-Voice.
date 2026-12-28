@@ -3,19 +3,35 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   Compass,
   Copy,
+  GraduationCap,
+  Home,
   Loader2,
   LocateFixed,
-  Play,
   Radio,
   RefreshCw,
   Square,
   User,
   Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
-import { BusMap, type BusStopPoint } from '../../components/BusMap';
+import { BusMap, type BusEndpoints, type BusStopPoint } from '../../components/BusMap';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  DEFAULT_COLLEGE_ADDRESS,
+  DEFAULT_HOSTEL_ADDRESS,
+  ETA_CLIENT_REFRESH_MS,
+  GPS_UPDATE_INTERVAL_MS,
+  getDirectionDestinationShort,
+  getDirectionLabel,
+  haversineMeters,
+  isValidLatLng,
+  isWithinArrivalRadius,
+  type TripDirection,
+} from '../../lib/busEta';
 import {
   BUS_LOCATION_EVENT,
   BUS_TRIP_STOPPED_EVENT,
@@ -23,6 +39,8 @@ import {
   type BusBroadcastLocation,
   type BusTripStoppedPayload,
 } from '../../lib/busRealtime';
+import { isMissingColumnError, isMissingTableError as isMissingTable } from '../../lib/complaints';
+import { startLocationWatcher, type TrackedPosition } from '../../lib/nativeLocation';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { BusLocation } from '../../types';
 
@@ -38,6 +56,17 @@ interface BusRouteRow {
   name: string;
   capacity?: number | null;
   active?: boolean | null;
+  bus_number?: string | null;
+  driver_id?: string | null;
+  driver_name?: string | null;
+  college_name?: string | null;
+  college_lat?: number | null;
+  college_lng?: number | null;
+  college_confirmed?: boolean | null;
+  hostel_name?: string | null;
+  hostel_lat?: number | null;
+  hostel_lng?: number | null;
+  hostel_confirmed?: boolean | null;
 }
 
 interface BusStopRow {
@@ -50,73 +79,23 @@ interface BusStopRow {
 
 interface StoredTrip {
   routeCode: string;
+  tripId: string | null;
   startedAt: string;
+  direction: TripDirection | null;
 }
 
 type SharingStatus = 'idle' | 'acquiring' | 'sharing' | 'error';
 type RealtimeStatus = 'offline' | 'connecting' | 'connected';
 
 const ACTIVE_TRIP_STORAGE_KEY = 'smart-hostel-driver-active-trip';
-const DB_UPSERT_INTERVAL_MS = 4000;
-const BROADCAST_INTERVAL_MS = 1500;
+const DB_UPSERT_INTERVAL_MS = GPS_UPDATE_INTERVAL_MS; // 6s (within 5–10s target)
+const BROADCAST_INTERVAL_MS = 5000; // 5s
 
-const BUS_SETUP_SQL = `create table if not exists public.bus_routes (
-  code text primary key,
-  name text not null,
-  capacity integer not null default 40 check (capacity > 0),
-  active boolean not null default true,
-  created_at timestamptz not null default now()
-);
-
-create table if not exists public.bus_stops (
-  route_code text not null references public.bus_routes(code) on delete cascade,
-  stop_order integer not null check (stop_order > 0),
-  name text not null,
-  latitude double precision not null check (latitude between -90 and 90),
-  longitude double precision not null check (longitude between -180 and 180),
-  primary key (route_code, stop_order)
-);
-
-create table if not exists public.bus_locations (
-  route_code text primary key,
-  latitude double precision not null check (latitude between -90 and 90),
-  longitude double precision not null check (longitude between -180 and 180),
-  updated_at timestamptz not null default now()
-);
-
-alter table public.bus_routes enable row level security;
-alter table public.bus_stops enable row level security;
-alter table public.bus_locations enable row level security;
-
-drop policy if exists "bus_routes_select_all" on public.bus_routes;
-create policy "bus_routes_select_all" on public.bus_routes for select to authenticated, anon using (true);
-
-drop policy if exists "bus_stops_select_all" on public.bus_stops;
-create policy "bus_stops_select_all" on public.bus_stops for select to authenticated, anon using (true);
-
-drop policy if exists "bus_locations_select_all" on public.bus_locations;
-create policy "bus_locations_select_all" on public.bus_locations for select to authenticated, anon using (true);
-
-drop policy if exists "bus_locations_driver_write" on public.bus_locations;
-create policy "bus_locations_driver_write" on public.bus_locations for all to authenticated
-  using (exists (select 1 from public.profiles p where p.id = auth.uid() and lower(p.role) in ('driver', 'admin')))
-  with check (exists (select 1 from public.profiles p where p.id = auth.uid() and lower(p.role) in ('driver', 'admin')));
-
-do $$
-begin
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'bus_locations'
-  ) then
-    alter publication supabase_realtime add table public.bus_locations;
-  end if;
-end $$;`;
+const BUS_SETUP_SQL = `-- Run /supabase/migrations/010_bus_trips_and_strict_rls.sql
+-- and /supabase/migrations/014_bus_tracking_eta_push.sql in your Supabase SQL Editor.`;
 
 function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
-  if (!error) return false;
-  if (error.code === 'PGRST205' || error.code === '42P01') return true;
-  const msg = error.message ?? '';
-  return /could not find the table|does not exist|schema cache/i.test(msg);
+  return isMissingTable(error);
 }
 
 function isInEmbeddedFrame(): boolean {
@@ -139,7 +118,12 @@ function readStoredTrip(): StoredTrip | null {
     ) {
       return {
         routeCode: parsed.routeCode.trim(),
+        tripId: typeof parsed.tripId === 'string' && parsed.tripId.trim() ? parsed.tripId.trim() : null,
         startedAt: parsed.startedAt,
+        direction:
+          parsed.direction === 'to_college' || parsed.direction === 'to_hostel'
+            ? parsed.direction
+            : null,
       };
     }
   } catch {
@@ -214,12 +198,27 @@ export default function DriverTrip({
   const [tripActive, setTripActive] = useState<boolean>(
     Boolean(initialTripRef.current)
   );
+  const [activeTripId, setActiveTripId] = useState<string | null>(
+    initialTripRef.current?.tripId ?? null
+  );
+  const [tripDirection, setTripDirection] = useState<TripDirection | null>(
+    initialTripRef.current?.direction ?? null
+  );
   const [tripStartedAt, setTripStartedAt] = useState<string | null>(
     initialTripRef.current?.startedAt ?? null
   );
+  const [startingDirection, setStartingDirection] = useState<TripDirection | null>(null);
+  const startingTrip = startingDirection !== null;
+  const [tripsTableMissing, setTripsTableMissing] = useState(false);
+  const [driverColMissing, setDriverColMissing] = useState(false);
   const [sharingStatus, setSharingStatus] = useState<SharingStatus>(
     initialTripRef.current ? 'acquiring' : 'idle'
   );
+  const [gpsMode, setGpsMode] = useState<'capacitor-background' | 'browser-geolocation' | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [routeLine, setRouteLine] = useState<Array<[number, number]>>([]);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [dbSyncError, setDbSyncError] = useState<string | null>(null);
   const [dbLocationTableMissing, setDbLocationTableMissing] = useState(false);
@@ -239,16 +238,19 @@ export default function DriverTrip({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [gpsRetryToken, setGpsRetryToken] = useState(0);
 
-  const watchIdRef = useRef<number | null>(null);
+  const stopWatcherRef = useRef<(() => Promise<void>) | null>(null);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const lastDbWriteRef = useRef<number>(0);
   const lastBroadcastRef = useRef<number>(0);
+  const lastEtaRequestRef = useRef<number>(0);
   const dbLocationTableMissingRef = useRef<boolean>(false);
 
   const activeRouteCode = (
     routes.length > 0 ? selectedRouteCode : manualRouteCode
   ).trim();
+
+  const isAdmin = (user?.role ?? '').toLowerCase() === 'admin';
 
   const loadRoutesAndStops = useCallback(async () => {
     setRouteError(null);
@@ -262,21 +264,52 @@ export default function DriverTrip({
 
     setLoadingRoutes(true);
     try {
-      const [routesRes, stopsRes] = await Promise.all([
-        supabase
-          .from('bus_routes')
-          .select('code, name, capacity, active')
-          .eq('active', true)
-          .order('code', { ascending: true }),
-        supabase
-          .from('bus_stops')
-          .select('route_code, stop_order, name, latitude, longitude')
-          .order('route_code', { ascending: true })
-          .order('stop_order', { ascending: true }),
-      ]);
+      let nextRoutes: BusRouteRow[] = [];
+      let lacksDriverCol = false;
 
-      const missingRoutes = isMissingTableError(routesRes.error);
+      const fullEndpointsRes = await supabase
+        .from('bus_routes')
+        .select(
+          'code, name, capacity, active, bus_number, driver_id, driver_name, college_name, college_lat, college_lng, college_confirmed, hostel_name, hostel_lat, hostel_lng, hostel_confirmed'
+        )
+        .eq('active', true)
+        .order('code', { ascending: true });
+
+      let routesErr = fullEndpointsRes.error;
+      if (!fullEndpointsRes.error) {
+        nextRoutes = (fullEndpointsRes.data ?? []) as BusRouteRow[];
+      } else if (isMissingColumnError(fullEndpointsRes.error)) {
+        const fullRoutesRes = await supabase
+          .from('bus_routes')
+          .select('code, name, capacity, active, bus_number, driver_id, driver_name')
+          .eq('active', true)
+          .order('code', { ascending: true });
+
+        routesErr = fullRoutesRes.error;
+        if (!fullRoutesRes.error) {
+          nextRoutes = (fullRoutesRes.data ?? []) as BusRouteRow[];
+        } else if (isMissingColumnError(fullRoutesRes.error)) {
+          lacksDriverCol = true;
+          const basicRes = await supabase
+            .from('bus_routes')
+            .select('code, name, capacity, active')
+            .eq('active', true)
+            .order('code', { ascending: true });
+          routesErr = basicRes.error;
+          nextRoutes = basicRes.error ? [] : ((basicRes.data ?? []) as BusRouteRow[]);
+        }
+      }
+
+      const stopsRes = await supabase
+        .from('bus_stops')
+        .select('route_code, stop_order, name, latitude, longitude')
+        .order('route_code', { ascending: true })
+        .order('stop_order', { ascending: true });
+
+      const missingRoutes = isMissingTableError(routesErr);
       const missingStops = isMissingTableError(stopsRes.error);
+
+      setDriverColMissing(lacksDriverCol);
 
       if (missingRoutes || missingStops) {
         setBusTablesMissing(true);
@@ -284,14 +317,10 @@ export default function DriverTrip({
         setDbLocationTableMissing(false);
       } else {
         setBusTablesMissing(false);
-        if (routesRes.error && routesRes.error.code !== 'PGRST116') {
-          setRouteError(routesRes.error.message || 'Could not load bus routes.');
+        if (routesErr && routesErr.code !== 'PGRST116') {
+          setRouteError(routesErr.message || 'Could not load bus routes.');
         }
       }
-
-      const nextRoutes: BusRouteRow[] = routesRes.error
-        ? []
-        : ((routesRes.data ?? []) as BusRouteRow[]);
 
       const nextStops: BusStopPoint[] = stopsRes.error
         ? []
@@ -313,7 +342,10 @@ export default function DriverTrip({
       setStops(nextStops);
       setSelectedRouteCode((prev) => {
         if (prev && nextRoutes.some((r) => r.code === prev)) return prev;
-        return nextRoutes[0]?.code ?? '';
+        const assigned = user?.id
+          ? nextRoutes.find((r) => r.driver_id === user.id)
+          : undefined;
+        return assigned?.code ?? nextRoutes[0]?.code ?? '';
       });
     } catch {
       setRouteError(
@@ -322,11 +354,23 @@ export default function DriverTrip({
     } finally {
       setLoadingRoutes(false);
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     void loadRoutesAndStops();
   }, [loadRoutesAndStops]);
+
+  // Monitor internet connectivity status for the driver.
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   // Listen for browser location permission changes so GPS auto-resumes once allowed.
   useEffect(() => {
@@ -372,6 +416,66 @@ export default function DriverTrip({
     [routes, activeRouteCode]
   );
 
+  const canDriveSelectedRoute = useMemo(() => {
+    if (isAdmin) return true;
+    if (routes.length === 0 || driverColMissing) return true;
+    if (!activeRoute) return false;
+    return Boolean(user?.id && activeRoute.driver_id === user.id);
+  }, [isAdmin, routes.length, driverColMissing, activeRoute, user?.id]);
+
+  const mapEndpoints = useMemo<BusEndpoints>(() => {
+    if (!activeRoute) return {};
+    return {
+      college:
+        typeof activeRoute.college_lat === 'number' &&
+        typeof activeRoute.college_lng === 'number' &&
+        isValidLatLng(activeRoute.college_lat, activeRoute.college_lng)
+          ? {
+              lat: activeRoute.college_lat,
+              lng: activeRoute.college_lng,
+              confirmed: Boolean(activeRoute.college_confirmed),
+              label: activeRoute.college_name?.trim() || DEFAULT_COLLEGE_ADDRESS,
+            }
+          : null,
+      hostel:
+        typeof activeRoute.hostel_lat === 'number' &&
+        typeof activeRoute.hostel_lng === 'number' &&
+        isValidLatLng(activeRoute.hostel_lat, activeRoute.hostel_lng)
+          ? {
+              lat: activeRoute.hostel_lat,
+              lng: activeRoute.hostel_lng,
+              confirmed: Boolean(activeRoute.hostel_confirmed),
+              label: activeRoute.hostel_name?.trim() || DEFAULT_HOSTEL_ADDRESS,
+            }
+          : null,
+    };
+  }, [activeRoute]);
+
+  // Distance to destination & 100 m arrival suggestion
+  const destinationDistanceMeters = useMemo(() => {
+    if (!tripActive || !currentLocation || !tripDirection || !activeRoute) return null;
+    const lat =
+      tripDirection === 'to_college' ? activeRoute.college_lat : activeRoute.hostel_lat;
+    const lng =
+      tripDirection === 'to_college' ? activeRoute.college_lng : activeRoute.hostel_lng;
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !isValidLatLng(lat, lng)) {
+      return null;
+    }
+    return haversineMeters(currentLocation.latitude, currentLocation.longitude, lat, lng);
+  }, [tripActive, currentLocation, tripDirection, activeRoute]);
+
+  const suggestEndTrip = useMemo(() => {
+    if (!tripActive || !currentLocation || !tripDirection || !activeRoute) return false;
+    const lat =
+      tripDirection === 'to_college' ? activeRoute.college_lat : activeRoute.hostel_lat;
+    const lng =
+      tripDirection === 'to_college' ? activeRoute.college_lng : activeRoute.hostel_lng;
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !isValidLatLng(lat, lng)) {
+      return false;
+    }
+    return isWithinArrivalRadius(currentLocation.latitude, currentLocation.longitude, lat, lng);
+  }, [tripActive, currentLocation, tripDirection, activeRoute]);
+
   useEffect(() => {
     if (!tripActive || !tripStartedAt) return;
     setNowMs(Date.now());
@@ -411,8 +515,8 @@ export default function DriverTrip({
   }, []);
 
   const pushPosition = useCallback(
-    async (position: GeolocationPosition, targetRoute: string, force = false) => {
-      const { latitude, longitude, accuracy, speed, heading } = position.coords;
+    async (position: TrackedPosition, targetRoute: string, force = false) => {
+      const { latitude, longitude, accuracy, speed, heading } = position;
       const timestampIso = new Date(position.timestamp || Date.now()).toISOString();
       const now = Date.now();
 
@@ -422,9 +526,9 @@ export default function DriverTrip({
         longitude,
         updatedAt: timestampIso,
       });
-      setAccuracyMeters(Number.isFinite(accuracy) ? Math.round(accuracy) : null);
+      setAccuracyMeters(accuracy !== null && Number.isFinite(accuracy) ? Math.round(accuracy) : null);
       setSpeedKmh(
-        typeof speed === 'number' && Number.isFinite(speed) && speed >= 0
+        speed !== null && Number.isFinite(speed) && speed >= 0
           ? Math.round(speed * 3.6)
           : null
       );
@@ -436,13 +540,12 @@ export default function DriverTrip({
         latitude,
         longitude,
         updated_at: timestampIso,
-        accuracy: Number.isFinite(accuracy) ? accuracy : null,
-        speed: typeof speed === 'number' && Number.isFinite(speed) ? speed : null,
-        heading:
-          typeof heading === 'number' && Number.isFinite(heading) ? heading : null,
+        accuracy: accuracy !== null && Number.isFinite(accuracy) ? accuracy : null,
+        speed: speed !== null && Number.isFinite(speed) ? speed : null,
+        heading: heading !== null && Number.isFinite(heading) ? heading : null,
       };
 
-      // Instant real-time broadcast to students watching this route.
+      // Instant real-time broadcast to students watching this route (every 5s).
       if (
         channelRef.current &&
         (force || now - lastBroadcastRef.current >= BROADCAST_INTERVAL_MS)
@@ -459,7 +562,7 @@ export default function DriverTrip({
         }
       }
 
-      // Persist latest coordinate in public.bus_locations if the table exists.
+      // Persist latest coordinate in public.bus_locations every 6s (within 5–10s target).
       if (
         isSupabaseConfigured &&
         !dbLocationTableMissingRef.current &&
@@ -491,6 +594,23 @@ export default function DriverTrip({
             setDbSyncError(null);
             setDbSavedAt(new Date());
             setUpdatesSent((prev) => prev + 1);
+
+            // Trigger server-cached ETA calculation once per bus every ~45s
+            // (Edge Function deduplicates across all callers to 40s TTL).
+            if (force || now - lastEtaRequestRef.current >= ETA_CLIENT_REFRESH_MS) {
+              lastEtaRequestRef.current = now;
+              supabase.functions
+                .invoke('compute-bus-eta', { body: { routeCode: targetRoute } })
+                .then(({ data }) => {
+                  const geom = data?.eta?.route_geometry;
+                  if (Array.isArray(geom) && geom.length >= 2) {
+                    setRouteLine(geom as Array<[number, number]>);
+                  }
+                })
+                .catch(() => {
+                  // Non-blocking; students also read cached/fallback ETA.
+                });
+            }
           }
         } catch {
           setDbSyncError('Network error while saving location to Supabase.');
@@ -500,16 +620,10 @@ export default function DriverTrip({
     []
   );
 
-  // Manage Realtime channel, GPS watchPosition, and screen Wake Lock while trip is active.
+  // Manage Realtime channel, Capacitor/browser GPS watcher, and screen Wake Lock while trip is active.
   useEffect(() => {
     if (!tripActive || !activeRouteCode) {
       setRealtimeStatus('offline');
-      return;
-    }
-
-    if (!('geolocation' in navigator)) {
-      setSharingStatus('error');
-      setGpsError('This browser does not support live GPS location tracking.');
       return;
     }
 
@@ -518,6 +632,7 @@ export default function DriverTrip({
     setGpsError(null);
     lastDbWriteRef.current = 0;
     lastBroadcastRef.current = 0;
+    lastEtaRequestRef.current = 0;
 
     if (isSupabaseConfigured) {
       setRealtimeStatus('connecting');
@@ -547,36 +662,52 @@ export default function DriverTrip({
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
-    const watchId = navigator.geolocation.watchPosition(
+    void startLocationWatcher(
       (position) => {
         if (cancelled) return;
         void pushPosition(position, activeRouteCode);
       },
-      (err) => {
+      (message) => {
         if (cancelled) return;
         setSharingStatus('error');
-        setGpsError(mapGeolocationError(err));
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 5000,
-        timeout: 15000,
+        setGpsError(
+          isInEmbeddedFrame() && /denied/i.test(message)
+            ? `${message} (If running in an embedded preview, open the app directly in a new tab.)`
+            : message
+        );
       }
-    );
-    watchIdRef.current = watchId;
+    )
+      .then((handle) => {
+        if (cancelled) {
+          void handle.stop();
+          return;
+        }
+        stopWatcherRef.current = handle.stop;
+        setGpsMode(handle.mode);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setSharingStatus('error');
+        setGpsError(
+          err instanceof Error
+            ? err.message
+            : 'Could not start GPS tracking on this device.'
+        );
+      });
 
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', handleVisibility);
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
+      if (stopWatcherRef.current) {
+        void stopWatcherRef.current();
+        stopWatcherRef.current = null;
       }
       if (channelRef.current) {
         void supabase.removeChannel(channelRef.current);
         channelRef.current = null;
       }
       setRealtimeStatus('offline');
+      setGpsMode(null);
       void releaseWakeLock();
     };
   }, [
@@ -588,33 +719,121 @@ export default function DriverTrip({
     releaseWakeLock,
   ]);
 
-  function handleStartTrip() {
+  async function handleStartTrip(direction: TripDirection) {
     if (!activeRouteCode) {
       setGpsError('Enter or select a bus route before starting the trip.');
       return;
     }
 
-    const startedAt = new Date().toISOString();
+    if (!canDriveSelectedRoute) {
+      setGpsError(
+        `You are not assigned to route ${activeRouteCode}. Ask an Admin to assign you in Buses, Routes & Stops.`
+      );
+      return;
+    }
+
+    setStartingDirection(direction);
     setUpdatesSent(0);
     setDbSavedAt(null);
     setDbSyncError(null);
     setGpsError(null);
+    setRouteLine([]);
+    setTripsTableMissing(false);
     dbLocationTableMissingRef.current = false;
     setDbLocationTableMissing(false);
+
+    let tripId: string | null = null;
+    let startedAt = new Date().toISOString();
+
+    if (isSupabaseConfigured && !busTablesMissing && routes.length > 0) {
+      try {
+        let insertRes = await supabase
+          .from('bus_trips')
+          .insert({
+            route_code: activeRouteCode,
+            driver_id: user?.id ?? null,
+            status: 'active',
+            direction,
+          })
+          .select('id, started_at')
+          .single();
+
+        if (insertRes.error && isMissingColumnError(insertRes.error)) {
+          insertRes = await supabase
+            .from('bus_trips')
+            .insert({
+              route_code: activeRouteCode,
+              driver_id: user?.id ?? null,
+              status: 'active',
+            })
+            .select('id, started_at')
+            .single();
+        }
+
+        const { data: insertedTrip, error: insertErr } = insertRes;
+
+        if (!insertErr && insertedTrip) {
+          tripId = String(insertedTrip.id);
+          startedAt = String(insertedTrip.started_at || startedAt);
+        } else if (isMissingTableError(insertErr)) {
+          setTripsTableMissing(true);
+        } else if (insertErr?.code === '23505') {
+          const { data: existingTrip } = await supabase
+            .from('bus_trips')
+            .select('id, started_at')
+            .eq('route_code', activeRouteCode)
+            .eq('status', 'active')
+            .maybeSingle();
+          if (existingTrip) {
+            tripId = String(existingTrip.id);
+            startedAt = String(existingTrip.started_at || startedAt);
+          }
+        } else if (insertErr) {
+          const msg = insertErr.message || 'Could not start trip.';
+          setGpsError(
+            insertErr.code === '42501' || /row-level security/i.test(msg)
+              ? `Only the driver assigned to ${activeRouteCode} (or an Admin) can start this trip.`
+              : msg
+          );
+          setStartingDirection(null);
+          return;
+        }
+      } catch {
+        setGpsError('Network error while starting trip. Check your connection and try again.');
+        setStartingDirection(null);
+        return;
+      }
+    }
+
+    setActiveTripId(tripId);
+    setTripDirection(direction);
     setTripStartedAt(startedAt);
     setTripActive(true);
     setSharingStatus('acquiring');
     setFollowLocation(true);
-    saveStoredTrip({ routeCode: activeRouteCode, startedAt });
+    saveStoredTrip({ routeCode: activeRouteCode, tripId, startedAt, direction });
+
+    // Notify all active subscribed students (in-app Realtime trigger also fires in DB).
+    if (tripId && isSupabaseConfigured) {
+      supabase.functions
+        .invoke('send-trip-push', { body: { tripId } })
+        .catch(() => {
+          // Non-blocking: DB trigger already emitted in-app Realtime notification.
+        });
+    }
+
+    setStartingDirection(null);
   }
 
   async function handleStopTrip() {
     const routeToClear = activeRouteCode;
+    const tripToEnd = activeTripId;
     setStopping(true);
 
     if (channelRef.current && routeToClear) {
       const stoppedPayload: BusTripStoppedPayload = {
         route_code: routeToClear,
+        trip_id: tripToEnd,
         stopped_at: new Date().toISOString(),
       };
       try {
@@ -628,12 +847,30 @@ export default function DriverTrip({
       }
     }
 
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
+    if (stopWatcherRef.current) {
+      await stopWatcherRef.current();
+      stopWatcherRef.current = null;
     }
 
     await releaseWakeLock();
+
+    if (isSupabaseConfigured && routeToClear && !tripsTableMissing) {
+      try {
+        const endQuery = tripToEnd
+          ? supabase
+              .from('bus_trips')
+              .update({ status: 'ended', ended_at: new Date().toISOString() })
+              .eq('id', tripToEnd)
+          : supabase
+              .from('bus_trips')
+              .update({ status: 'ended', ended_at: new Date().toISOString() })
+              .eq('route_code', routeToClear)
+              .eq('status', 'active');
+        await endQuery;
+      } catch {
+        // Ignore trip update failure on stop; still clear local state.
+      }
+    }
 
     if (isSupabaseConfigured && routeToClear && !dbLocationTableMissingRef.current) {
       try {
@@ -647,11 +884,14 @@ export default function DriverTrip({
     }
 
     saveStoredTrip(null);
+    setActiveTripId(null);
+    setTripDirection(null);
     setTripActive(false);
     setTripStartedAt(null);
     setSharingStatus('idle');
     setGpsError(null);
     setCurrentLocation(null);
+    setRouteLine([]);
     setAccuracyMeters(null);
     setSpeedKmh(null);
     setStopping(false);
@@ -868,8 +1108,83 @@ export default function DriverTrip({
               </div>
             )}
 
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-current/10 pt-3 text-xs">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-medium ${
+                  isOnline
+                    ? 'border-emerald-200 bg-white text-emerald-800'
+                    : 'border-rose-200 bg-white text-rose-800'
+                }`}
+              >
+                {isOnline ? (
+                  <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Internet: {isOnline ? 'Online' : 'Offline'}</span>
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-medium ${
+                  sharingStatus === 'sharing'
+                    ? 'border-emerald-200 bg-white text-emerald-800'
+                    : sharingStatus === 'error'
+                      ? 'border-rose-200 bg-white text-rose-800'
+                      : 'border-slate-200 bg-white text-slate-700'
+                }`}
+              >
+                <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  GPS:{' '}
+                  {sharingStatus === 'sharing'
+                    ? gpsMode === 'capacitor-background'
+                      ? 'Background active'
+                      : 'Locked'
+                    : sharingStatus === 'acquiring'
+                      ? 'Searching...'
+                      : sharingStatus === 'error'
+                        ? 'Error'
+                        : 'Idle'}
+                </span>
+              </span>
+            </div>
+
+            {suggestEndTrip && (
+              <div
+                role="status"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-emerald-300 bg-white px-3.5 py-3 text-xs text-emerald-950"
+              >
+                <span className="flex items-start gap-2">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                  <span>
+                    <strong className="font-semibold">
+                      Within 100 m of {getDirectionDestinationShort(tripDirection)}
+                    </strong>
+                    {destinationDistanceMeters !== null
+                      ? ` (${Math.round(destinationDistanceMeters)} m away).`
+                      : '.'}{' '}
+                    Ready to end this trip?
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  disabled={stopping}
+                  onClick={() => void handleStopTrip()}
+                  className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>End Trip</span>
+                </button>
+              </div>
+            )}
+
             {tripActive && (
               <div className="mt-4 grid grid-cols-2 gap-3 border-t border-current/10 pt-4 text-xs">
+                <div>
+                  <p className="opacity-65">Direction</p>
+                  <p className="mt-0.5 font-semibold">
+                    {getDirectionLabel(tripDirection)}
+                  </p>
+                </div>
                 <div>
                   <p className="opacity-65">Live stream</p>
                   <p className="mt-0.5 flex items-center gap-1.5 font-semibold">
@@ -884,7 +1199,7 @@ export default function DriverTrip({
                   </p>
                 </div>
                 <div>
-                  <p className="opacity-65">Database sync</p>
+                  <p className="opacity-65">Database sync (6s)</p>
                   <p className="mt-0.5 font-semibold tabular-nums">
                     {dbLocationTableMissing || busTablesMissing
                       ? 'Realtime only'
@@ -896,15 +1211,10 @@ export default function DriverTrip({
                   </p>
                 </div>
                 <div>
-                  <p className="opacity-65">GPS accuracy</p>
+                  <p className="opacity-65">GPS accuracy / speed</p>
                   <p className="mt-0.5 font-semibold tabular-nums">
                     {accuracyMeters !== null ? `±${accuracyMeters} m` : '—'}
-                  </p>
-                </div>
-                <div>
-                  <p className="opacity-65">Speed</p>
-                  <p className="mt-0.5 font-semibold tabular-nums">
-                    {speedKmh !== null ? `${speedKmh} km/h` : '—'}
+                    {speedKmh !== null ? ` · ${speedKmh} km/h` : ''}
                   </p>
                 </div>
               </div>
@@ -937,14 +1247,29 @@ export default function DriverTrip({
                   id="driver-route"
                   value={selectedRouteCode}
                   disabled={tripActive}
-                  onChange={(event) => setSelectedRouteCode(event.target.value)}
+                  onChange={(event) => {
+                    setSelectedRouteCode(event.target.value);
+                    setGpsError(null);
+                  }}
                   className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 >
-                  {routes.map((route) => (
-                    <option key={route.code} value={route.code}>
-                      {route.code} · {route.name}
-                    </option>
-                  ))}
+                  {routes.map((route) => {
+                    const isMine = Boolean(user?.id && route.driver_id === user.id);
+                    const suffix = driverColMissing
+                      ? ''
+                      : isMine
+                        ? ' · Assigned to you'
+                        : route.driver_id
+                          ? ` · Assigned to ${route.driver_name || 'another driver'}`
+                          : ' · Unassigned';
+                    return (
+                      <option key={route.code} value={route.code}>
+                        {route.code} · {route.name}
+                        {route.bus_number ? ` (${route.bus_number})` : ''}
+                        {suffix}
+                      </option>
+                    );
+                  })}
                 </select>
               ) : (
                 <div className="space-y-1.5">
@@ -982,51 +1307,99 @@ export default function DriverTrip({
                 type="button"
                 disabled={stopping}
                 onClick={() => void handleStopTrip()}
-                className="flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg bg-rose-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:bg-rose-400"
+                className="flex min-h-[54px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg bg-rose-600 px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:bg-rose-400"
               >
                 {stopping ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    <span>Stopping trip...</span>
+                    <span>Ending trip...</span>
                   </>
                 ) : (
                   <>
                     <Square className="h-4 w-4 fill-current" aria-hidden="true" />
-                    <span>Stop Trip</span>
+                    <span>End Trip</span>
                   </>
                 )}
               </button>
             ) : (
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={!activeRouteCode}
-                  onClick={handleStartTrip}
-                  className="flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
-                >
-                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  <span>Start Trip</span>
-                </button>
+              <>
+                {!canDriveSelectedRoute && routes.length > 0 && (
+                  <div
+                    role="note"
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+                  >
+                    Only the assigned driver can start a trip and share live GPS for{' '}
+                    <span className="font-mono font-semibold">{activeRouteCode}</span>. Ask an Admin to
+                    assign you to this bus in Buses, Routes &amp; Stops.
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  disabled={checkingOnce}
-                  onClick={handleCheckGpsOnce}
-                  className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60"
-                >
-                  {checkingOnce ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      <span>Checking GPS...</span>
-                    </>
-                  ) : (
-                    <>
-                      <LocateFixed className="h-4 w-4" aria-hidden="true" />
-                      <span>Check my GPS location</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                {tripsTableMissing && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+                    Run <span className="font-mono">014_bus_tracking_eta_push.sql</span> in Supabase
+                    SQL Editor to enable directions, ETA caching, push alerts, and strict RLS.
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={!activeRouteCode || !canDriveSelectedRoute || startingTrip}
+                    onClick={() => void handleStartTrip('to_college')}
+                    className="flex min-h-[60px] w-full cursor-pointer items-center justify-center gap-3 rounded-xl bg-indigo-700 px-5 py-3.5 text-base font-semibold text-white transition-colors hover:bg-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                  >
+                    {startingDirection === 'to_college' ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                        <span>Starting trip...</span>
+                      </>
+                    ) : (
+                      <>
+                        <GraduationCap className="h-5 w-5" aria-hidden="true" />
+                        <span>Heading to College</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeRouteCode || !canDriveSelectedRoute || startingTrip}
+                    onClick={() => void handleStartTrip('to_hostel')}
+                    className="flex min-h-[60px] w-full cursor-pointer items-center justify-center gap-3 rounded-xl bg-emerald-700 px-5 py-3.5 text-base font-semibold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                  >
+                    {startingDirection === 'to_hostel' ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                        <span>Starting trip...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Home className="h-5 w-5" aria-hidden="true" />
+                        <span>Heading to Hostel</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={checkingOnce}
+                    onClick={handleCheckGpsOnce}
+                    className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60"
+                  >
+                    {checkingOnce ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        <span>Checking GPS...</span>
+                      </>
+                    ) : (
+                      <>
+                        <LocateFixed className="h-4 w-4" aria-hidden="true" />
+                        <span>Check my GPS location</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
             )}
 
             {currentLocation && (
@@ -1066,6 +1439,8 @@ export default function DriverTrip({
 
           <BusMap
             stops={routeStops}
+            endpoints={mapEndpoints}
+            routeLine={routeLine}
             location={currentLocation}
             routeCode={activeRouteCode || undefined}
             followLocation={followLocation}

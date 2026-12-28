@@ -27,24 +27,6 @@ const RATING_LABELS: Record<number, string> = {
 };
 
 const MAX_MESSAGE_LENGTH = 1000;
-const LOCAL_STORAGE_KEY = 'smart-hostel-local-feedback';
-
-function saveLocalFeedback(entry: {
-  id: string;
-  category: FeedbackCategory;
-  rating: number;
-  message: string;
-  created_at: string;
-}) {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
-    const existing = raw ? (JSON.parse(raw) as unknown[]) : [];
-    const next = Array.isArray(existing) ? [entry, ...existing].slice(0, 25) : [entry];
-    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage write errors.
-  }
-}
 
 export default function StudentFeedback() {
   const [category, setCategory] = useState<FeedbackCategory>('Mess');
@@ -57,7 +39,6 @@ export default function StudentFeedback() {
   const [submitted, setSubmitted] = useState<{
     category: FeedbackCategory;
     rating: number;
-    syncedToServer: boolean;
   } | null>(null);
 
   const activeStars = hoveredRating || rating;
@@ -77,49 +58,54 @@ export default function StudentFeedback() {
       return;
     }
 
-    setSubmitting(true);
-
-    // Strictly anonymous payload: no user ID, email, or name is included.
-    const payload = {
-      category,
-      rating,
-      message: trimmedMessage,
-      created_at: new Date().toISOString(),
-    };
-
     const baseUrl = supabaseConfig.url.replace(/\/+$/, '');
     const anonKey = supabaseConfig.anonKey;
-    let syncedToServer = false;
 
-    if (baseUrl && anonKey) {
-      try {
-        const response = await fetch(`${baseUrl}/rest/v1/feedback`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: anonKey,
-            Authorization: `Bearer ${anonKey}`,
-            Prefer: 'return=minimal',
-          },
-          body: JSON.stringify(payload),
-        });
-        if (response.ok) {
-          syncedToServer = true;
-        }
-      } catch {
-        syncedToServer = false;
-      }
+    if (!baseUrl || !anonKey) {
+      setError(
+        'Feedback service is not configured. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
+      );
+      return;
     }
 
-    if (!syncedToServer) {
-      saveLocalFeedback({
-        id: `fb-${Date.now()}`,
-        ...payload,
+    setSubmitting(true);
+
+    // Strictly anonymous request: NEVER send Authorization header, user ID, email, or name.
+    try {
+      const response = await fetch(`${baseUrl}/functions/v1/submit-feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+        },
+        body: JSON.stringify({
+          category,
+          rating,
+          message: trimmedMessage,
+        }),
       });
-    }
 
-    setSubmitted({ category, rating, syncedToServer });
-    setSubmitting(false);
+      const body = (await response.json().catch(() => null)) as {
+        error?: string;
+        ok?: boolean;
+      } | null;
+
+      if (!response.ok) {
+        setError(
+          body?.error ||
+            'Could not send your feedback right now. Please try again later.'
+        );
+        return;
+      }
+
+      setSubmitted({ category, rating });
+    } catch {
+      setError(
+        'Unable to reach the feedback service. Check your connection and try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function handleReset() {
@@ -164,10 +150,7 @@ export default function StudentFeedback() {
               <p className="mt-1 text-sm text-emerald-800">
                 Your anonymous {submitted.rating}/5 rating for{' '}
                 <span className="font-medium">{submitted.category}</span> has
-                been{' '}
-                {submitted.syncedToServer
-                  ? 'sent to hostel staff.'
-                  : 'saved on this device. Add the feedback table in Supabase to deliver it to staff dashboards.'}
+                been sent to hostel staff.
               </p>
             </div>
           </div>

@@ -41,10 +41,10 @@ interface DishRow {
   active?: boolean | null;
 }
 
-interface VoteRow {
-  dish_id?: string | null;
-  dish_name?: string | null;
-  meal_type?: string | null;
+interface VoteTotalRow {
+  dish_id: string | null;
+  meal_type: string | null;
+  vote_count: number | string;
 }
 
 interface PublishedMenuRow {
@@ -125,7 +125,7 @@ export default function MessPublishMenu({
   });
 
   const [dishes, setDishes] = useState<DishRow[]>([]);
-  const [votes, setVotes] = useState<VoteRow[]>([]);
+  const [votes, setVotes] = useState<VoteTotalRow[]>([]);
   const [publishedRows, setPublishedRows] = useState<PublishedMenuRow[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -173,7 +173,7 @@ export default function MessPublishMenu({
           .eq('active', true)
           .order('meal_type', { ascending: true })
           .order('name', { ascending: true }),
-        supabase.from('dish_votes').select('dish_id, dish_name, meal_type'),
+        supabase.rpc('get_dish_vote_totals', { p_poll_id: null }),
       ]);
 
       const menuMissing = isMissingTableError(menuRes.error);
@@ -194,7 +194,7 @@ export default function MessPublishMenu({
       }
 
       if (!votesRes.error && Array.isArray(votesRes.data)) {
-        setVotes(votesRes.data as VoteRow[]);
+        setVotes(votesRes.data as VoteTotalRow[]);
       } else {
         setVotes([]);
       }
@@ -229,33 +229,28 @@ export default function MessPublishMenu({
         { event: '*', schema: 'public', table: 'dishes' },
         () => void loadData(true)
       )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'dish_votes' },
-        () => void loadData(true)
-      )
+      .subscribe();
+
+    const votesChannel = supabase
+      .channel('mess-votes-live')
+      .on('broadcast', { event: 'vote_cast' }, () => void loadData(true))
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
+      void supabase.removeChannel(votesChannel);
     };
   }, [loadData]);
 
-  // Vote counts indexed by dish id and lowercased name.
-  const voteLookup = useMemo(() => {
+  // Vote counts indexed strictly by dish_id from staff-only aggregate RPC.
+  const voteByDishId = useMemo(() => {
     const byId = new Map<string, number>();
-    const byName = new Map<string, number>();
     for (const v of votes) {
-      if (v.dish_id) {
-        const key = String(v.dish_id);
-        byId.set(key, (byId.get(key) ?? 0) + 1);
-      }
-      const cleanName = v.dish_name?.trim().toLowerCase();
-      if (cleanName) {
-        byName.set(cleanName, (byName.get(cleanName) ?? 0) + 1);
-      }
+      if (!v.dish_id) continue;
+      const key = String(v.dish_id);
+      byId.set(key, (byId.get(key) ?? 0) + (Number(v.vote_count) || 0));
     }
-    return { byId, byName };
+    return byId;
   }, [votes]);
 
   const activeDishesByMeal = useMemo(() => {
@@ -267,10 +262,7 @@ export default function MessPublishMenu({
     };
     for (const d of dishes) {
       const meal = normalizeMealType(d.meal_type);
-      const count =
-        voteLookup.byId.get(String(d.id)) ??
-        voteLookup.byName.get(d.name.trim().toLowerCase()) ??
-        0;
+      const count = voteByDishId.get(String(d.id)) ?? 0;
       map[meal].push({ ...d, voteCount: count });
     }
     for (const meal of MEAL_ORDER) {
@@ -279,7 +271,7 @@ export default function MessPublishMenu({
       );
     }
     return map;
-  }, [dishes, voteLookup]);
+  }, [dishes, voteByDishId]);
 
   const existingForSelectedDate = useMemo(
     () =>

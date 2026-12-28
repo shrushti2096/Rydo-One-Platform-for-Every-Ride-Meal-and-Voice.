@@ -12,6 +12,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import { FeedbackSummaryPanel } from '../../components/FeedbackSummaryPanel';
 import { isMissingTableError } from '../../lib/mess';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
@@ -382,6 +383,11 @@ export default function MessFeedback({
           </button>
         </div>
       )}
+
+      <FeedbackSummaryPanel
+        category="mess"
+        scopeLabel="Mess & food feedback"
+      />
 
       {/* KPI Cards */}
       <section

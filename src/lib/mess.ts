@@ -69,7 +69,7 @@ export function isMissingTableError(
   );
 }
 
-export const MESS_SQL_SETUP = `-- Run /supabase/migrations/006_mess.sql in the Supabase SQL Editor.
+export const MESS_SQL_SETUP = `-- Run /supabase/migrations/006_mess.sql and 011_voting_and_feedback_security.sql in the Supabase SQL Editor.
 create table if not exists public.dishes (
   id uuid primary key default gen_random_uuid(),
   name text unique not null check (char_length(trim(name)) between 1 and 120),
@@ -105,8 +105,9 @@ create table if not exists public.dish_votes (
   dish_name text not null,
   meal_type text not null check (meal_type in ('breakfast', 'lunch', 'snacks', 'dinner')),
   student_id uuid references auth.users(id) on delete set null,
-  student_email text,
-  created_at timestamptz not null default now()
+  vote_date date not null default current_date,
+  created_at timestamptz not null default now(),
+  constraint dish_votes_student_meal_date_unique unique (student_id, meal_type, vote_date)
 );
 
 alter table public.dishes enable row level security;

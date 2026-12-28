@@ -133,7 +133,7 @@ export function formatAge(ageHours: number): string {
 export function formatRoleLabel(rawRole?: string | null): string {
   const lower = (rawRole ?? '').toLowerCase().trim();
   if (lower === 'warden') return 'Warden';
-  if (lower === 'coordinator') return 'Hostel Coordinator';
+  if (lower === 'coordinator' || lower === 'bus_coordinator') return 'Bus Coordinator';
   if (lower === 'mess' || lower === 'mess_staff') return 'Mess Team';
   if (lower === 'driver') return 'Transport Team';
   if (lower === 'admin') return 'Administration';

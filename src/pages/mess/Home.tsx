@@ -17,7 +17,17 @@ import {
   UtensilsCrossed,
   Vote,
 } from 'lucide-react';
+import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  computeAgeHours,
+  computeIsOverdue,
+  formatAge,
+  getApprovalState,
+  isMessCategory,
+  parsePriority,
+  parseStatus,
+} from '../../lib/complaints';
 import {
   MEAL_LABELS,
   MEAL_ORDER,
@@ -31,11 +41,15 @@ import {
   type MealType,
 } from '../../lib/mess';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import type { ComplaintStatus } from '../../types';
 
 interface MessHomeProps {
+  onOpenDemand?: () => void;
   onOpenDishes?: () => void;
   onOpenResults?: () => void;
   onOpenPublishMenu?: () => void;
+  onOpenComplaints?: () => void;
+  onOpenComplaintDetails?: (complaintId: string) => void;
   onOpenFeedback?: () => void;
   onOpenProfile?: () => void;
   onOpenBoard?: () => void;
@@ -66,10 +80,10 @@ interface VotingPollRow {
   is_open?: boolean | null;
 }
 
-interface VoteRow {
-  dish_id?: string | number | null;
-  dish_name?: string | null;
-  meal_type?: string | null;
+interface VoteTotalRow {
+  dish_id: string | null;
+  meal_type: string | null;
+  vote_count: number | string;
 }
 
 interface TodayMenuEntry {
@@ -87,10 +101,23 @@ interface RankedDish {
   votes: number;
 }
 
+interface PendingComplaintItem {
+  id: string;
+  title: string;
+  category: string;
+  status: ComplaintStatus;
+  needsApproval: boolean;
+  isOverdue: boolean;
+  ageHours: number;
+}
+
 export default function MessHome({
+  onOpenDemand,
   onOpenDishes,
   onOpenResults,
   onOpenPublishMenu,
+  onOpenComplaints,
+  onOpenComplaintDetails,
   onOpenFeedback,
   onOpenProfile,
   onOpenBoard,
@@ -103,7 +130,9 @@ export default function MessHome({
   const [totalDishCount, setTotalDishCount] = useState(0);
   const [poll, setPoll] = useState<VotingPollRow | null>(null);
   const [dishes, setDishes] = useState<DishRow[]>([]);
-  const [votes, setVotes] = useState<VoteRow[]>([]);
+  const [votes, setVotes] = useState<VoteTotalRow[]>([]);
+  const [pendingComplaints, setPendingComplaints] = useState<PendingComplaintItem[]>([]);
+  const [openComplaintCount, setOpenComplaintCount] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -131,26 +160,81 @@ export default function MessHome({
     setError(null);
 
     try {
-      const [menuRes, dishesRes, pollRes, votesRes] = await Promise.all([
-        supabase
-          .from('mess_menu')
-          .select('id, menu_date, day_of_week, meal_type, dish_name, is_veg')
-          .order('menu_date', { ascending: true }),
-        supabase
-          .from('dishes')
-          .select('id, name, meal_type, is_veg, active')
-          .order('meal_type', { ascending: true })
-          .order('name', { ascending: true }),
-        supabase
-          .from('voting_polls')
-          .select('id, title, closes_at, is_open')
-          .order('closes_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        supabase
-          .from('dish_votes')
-          .select('dish_id, dish_name, meal_type'),
-      ]);
+      const [menuRes, dishesRes, pollRes, votesRes, complaintsRes] =
+        await Promise.all([
+          supabase
+            .from('mess_menu')
+            .select('id, menu_date, day_of_week, meal_type, dish_name, is_veg')
+            .order('menu_date', { ascending: true }),
+          supabase
+            .from('dishes')
+            .select('id, name, meal_type, is_veg, active')
+            .order('meal_type', { ascending: true })
+            .order('name', { ascending: true }),
+          supabase
+            .from('voting_polls')
+            .select('id, title, closes_at, is_open')
+            .order('closes_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+          supabase.rpc('get_dish_vote_totals', { p_poll_id: null }),
+          supabase
+            .from('complaints')
+            .select(
+              'id, title, category, priority, status, is_public, approved, is_sensitive, created_at'
+            )
+            .eq('is_sensitive', false)
+            .order('created_at', { ascending: false }),
+        ]);
+
+      // Pending mess complaints (non-sensitive only).
+      if (!complaintsRes.error && Array.isArray(complaintsRes.data)) {
+        const now = Date.now();
+        const messRows = (complaintsRes.data as Array<{
+          id?: string | number;
+          title?: string | null;
+          category?: string | null;
+          priority?: string | null;
+          status?: string | null;
+          is_public?: boolean | null;
+          approved?: boolean | null;
+          is_sensitive?: boolean | null;
+          created_at?: string | null;
+        }>).filter(
+          (row) => isMessCategory(row.category) && row.is_sensitive !== true
+        );
+
+        const openItems: PendingComplaintItem[] = [];
+        for (const row of messRows) {
+          const status = parseStatus(row.status);
+          const priority = parsePriority(row.priority);
+          const createdAt = row.created_at ?? new Date().toISOString();
+          const ageHours = computeAgeHours(createdAt, now);
+          const approval = getApprovalState({
+            is_public: row.is_public,
+            is_sensitive: row.is_sensitive,
+            approved: row.approved,
+            category: row.category,
+          });
+          const needsApproval = approval === 'awaiting_review';
+          if (status !== 'resolved' || needsApproval) {
+            openItems.push({
+              id: String(row.id),
+              title: row.title?.trim() || 'Untitled complaint',
+              category: row.category?.trim() || 'Mess',
+              status,
+              needsApproval,
+              isOverdue: computeIsOverdue(status, priority, ageHours),
+              ageHours,
+            });
+          }
+        }
+        setOpenComplaintCount(openItems.length);
+        setPendingComplaints(openItems);
+      } else {
+        setOpenComplaintCount(0);
+        setPendingComplaints([]);
+      }
 
       const anyMissing =
         isMissingTableError(menuRes.error) &&
@@ -172,8 +256,7 @@ export default function MessHome({
       setMissingTables(
         isMissingTableError(menuRes.error) ||
           isMissingTableError(dishesRes.error) ||
-          isMissingTableError(pollRes.error) ||
-          isMissingTableError(votesRes.error)
+          isMissingTableError(pollRes.error)
       );
 
       // Dishes
@@ -254,9 +337,9 @@ export default function MessHome({
         setPoll(null);
       }
 
-      // Votes
+      // Votes (secure staff-only aggregate RPC)
       if (!votesRes.error && Array.isArray(votesRes.data)) {
-        setVotes(votesRes.data as VoteRow[]);
+        setVotes(votesRes.data as VoteTotalRow[]);
       } else {
         setVotes([]);
       }
@@ -299,13 +382,19 @@ export default function MessHome({
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'dish_votes' },
+        { event: '*', schema: 'public', table: 'complaints' },
         () => void loadMessSummary(true)
       )
       .subscribe();
 
+    const votesChannel = supabase
+      .channel('mess-votes-live')
+      .on('broadcast', { event: 'vote_cast' }, () => void loadMessSummary(true))
+      .subscribe();
+
     return () => {
       void supabase.removeChannel(channel);
+      void supabase.removeChannel(votesChannel);
     };
   }, [loadMessSummary]);
 
@@ -338,45 +427,38 @@ export default function MessHome({
     return groups;
   }, [todayMenu]);
 
+  const totalVoteCount = useMemo(
+    () => votes.reduce((sum, row) => sum + (Number(row.vote_count) || 0), 0),
+    [votes]
+  );
+
   const votingSummaryByMeal = useMemo(() => {
     const dishLookup = new Map<string, { name: string; mealType: MealType; isVeg: boolean | null }>();
     for (const d of dishes) {
-      if (!d.name) continue;
-      const entry = {
+      if (!d.name || d.id === undefined || d.id === null) continue;
+      dishLookup.set(String(d.id), {
         name: d.name.trim(),
         mealType: normalizeMealType(d.meal_type),
         isVeg: typeof d.is_veg === 'boolean' ? d.is_veg : null,
-      };
-      if (d.id !== undefined && d.id !== null) {
-        dishLookup.set(String(d.id), entry);
-      }
-      dishLookup.set(`name:${entry.name.toLowerCase()}`, entry);
+      });
     }
 
     const counters = new Map<string, RankedDish>();
-    for (const vote of votes) {
-      const idKey =
-        vote.dish_id !== undefined && vote.dish_id !== null
-          ? String(vote.dish_id)
-          : null;
-      const nameClean = vote.dish_name?.trim() || '';
-      const meta =
-        (idKey && dishLookup.get(idKey)) ||
-        (nameClean && dishLookup.get(`name:${nameClean.toLowerCase()}`)) ||
-        null;
+    for (const row of votes) {
+      if (!row.dish_id) continue;
+      const idKey = String(row.dish_id);
+      const count = Number(row.vote_count) || 0;
+      const meta = dishLookup.get(idKey) ?? null;
 
-      const key = idKey ?? (nameClean ? `name:${nameClean.toLowerCase()}` : '');
-      if (!key) continue;
-
-      const existing = counters.get(key) ?? {
-        key,
-        name: meta?.name || nameClean || 'Unnamed dish',
-        mealType: meta?.mealType || normalizeMealType(vote.meal_type),
+      const existing = counters.get(idKey) ?? {
+        key: idKey,
+        name: meta?.name || 'Removed dish',
+        mealType: meta?.mealType || normalizeMealType(row.meal_type),
         isVeg: meta?.isVeg ?? null,
         votes: 0,
       };
-      existing.votes += 1;
-      counters.set(key, existing);
+      existing.votes += count;
+      counters.set(idKey, existing);
     }
 
     const grouped: Record<MealType, { total: number; dishes: RankedDish[] }> = {
@@ -435,11 +517,11 @@ export default function MessHome({
             )}
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-            Today&apos;s Menu &amp; Voting Summary
+            Today&apos;s Menu, Voting &amp; Complaints
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             {user ? `Signed in as ${user.fullName}. ` : ''}Monitor today&apos;s
-            meals and watch student dish votes update live.
+            meals, live student votes, and pending mess complaints.
           </p>
         </div>
 
@@ -538,22 +620,62 @@ export default function MessHome({
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <button
+          type="button"
+          onClick={onOpenComplaints}
+          disabled={!onOpenComplaints}
+          className={`rounded-xl border p-5 text-left transition-colors ${
+            !loading && openComplaintCount > 0
+              ? 'border-amber-200 bg-amber-50/70 hover:bg-amber-50'
+              : 'border-slate-200 bg-white hover:bg-slate-50/70'
+          } ${onOpenComplaints ? 'cursor-pointer' : 'cursor-default'}`}
+        >
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Active Dishes</p>
-            <ListChecks className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <p
+              className={`text-xs font-medium ${
+                !loading && openComplaintCount > 0
+                  ? 'text-amber-900'
+                  : 'text-slate-500'
+              }`}
+            >
+              Pending Complaints
+            </p>
+            <MessageSquareText
+              className={`h-4 w-4 ${
+                !loading && openComplaintCount > 0
+                  ? 'text-amber-600'
+                  : 'text-emerald-600'
+              }`}
+              aria-hidden="true"
+            />
           </div>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+          <p
+            className={`mt-2 text-3xl font-semibold tracking-tight tabular-nums ${
+              !loading && openComplaintCount > 0
+                ? 'text-amber-950'
+                : 'text-slate-900'
+            }`}
+          >
             {loading ? (
               <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
             ) : (
-              activeDishCount
+              openComplaintCount
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {loading ? '—' : `${totalDishCount} total in catalog`}
+          <p
+            className={`mt-1 text-xs tabular-nums ${
+              !loading && openComplaintCount > 0
+                ? 'text-amber-800'
+                : 'text-slate-500'
+            }`}
+          >
+            {loading
+              ? '—'
+              : openComplaintCount === 0
+                ? `All clear · ${activeDishCount}/${totalDishCount} dishes active`
+                : `${pendingComplaints.filter((c) => c.needsApproval).length} awaiting approval`}
           </p>
-        </div>
+        </button>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between gap-2">
@@ -564,7 +686,7 @@ export default function MessHome({
             {loading ? (
               <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
             ) : (
-              votes.length
+              totalVoteCount
             )}
           </p>
           <p className="mt-1 text-xs text-slate-500">
@@ -723,7 +845,7 @@ export default function MessHome({
               </p>
             </div>
             <span className="font-mono text-xs tabular-nums text-slate-500">
-              {votes.length} {votes.length === 1 ? 'vote' : 'votes'}
+              {totalVoteCount} {totalVoteCount === 1 ? 'vote' : 'votes'}
             </span>
           </div>
 
@@ -733,7 +855,7 @@ export default function MessHome({
                 <div key={idx} className="h-20 animate-pulse rounded-lg bg-slate-100" />
               ))}
             </div>
-          ) : votes.length === 0 ? (
+          ) : totalVoteCount === 0 ? (
             <div className="py-10 text-center">
               <Vote className="mx-auto h-6 w-6 text-slate-400" aria-hidden="true" />
               <p className="mt-2 text-sm font-medium text-slate-900">
@@ -807,13 +929,41 @@ export default function MessHome({
             </div>
           )}
 
-          {(onOpenDishes ||
+          {(onOpenDemand ||
+            onOpenDishes ||
             onOpenResults ||
             onOpenPublishMenu ||
+            onOpenComplaints ||
             onOpenFeedback ||
             onOpenBoard ||
             onOpenProfile) && (
             <div className="mt-6 flex flex-col gap-2.5 border-t border-slate-200 pt-4">
+              {onOpenDemand && (
+                <button
+                  type="button"
+                  onClick={onOpenDemand}
+                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-medium text-emerald-950 transition-colors hover:bg-emerald-100"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <BarChart3 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                    <span>Demand prediction &amp; portions</span>
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                </button>
+              )}
+              {onOpenComplaints && (
+                <button
+                  type="button"
+                  onClick={onOpenComplaints}
+                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs font-medium text-amber-950 transition-colors hover:bg-amber-100"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <MessageSquareText className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                    <span>Review mess complaints ({openComplaintCount})</span>
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                </button>
+              )}
               {onOpenResults && (
                 <button
                   type="button"
@@ -896,6 +1046,86 @@ export default function MessHome({
           )}
         </section>
       </div>
+
+      {/* Pending Mess Complaints Preview */}
+      <section className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Pending Mess Complaints
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Anonymous food and mess reports awaiting approval or resolution.
+            </p>
+          </div>
+          {onOpenComplaints && (
+            <button
+              type="button"
+              onClick={onOpenComplaints}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-indigo-700 hover:text-indigo-800 hover:underline whitespace-nowrap"
+            >
+              <span>Manage all ({openComplaintCount})</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        {loading ? (
+          <div className="mt-4 space-y-2.5" aria-busy="true">
+            {[0, 1].map((idx) => (
+              <div key={idx} className="h-14 animate-pulse rounded-lg bg-slate-100" />
+            ))}
+          </div>
+        ) : pendingComplaints.length === 0 ? (
+          <p className="py-8 text-center text-xs text-slate-500">
+            No pending mess complaints right now.
+          </p>
+        ) : (
+          <ul className="mt-3 divide-y divide-slate-200">
+            {pendingComplaints.slice(0, 5).map((item) => (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    disabled={!onOpenComplaintDetails}
+                    onClick={() => onOpenComplaintDetails?.(item.id)}
+                    className={`truncate text-left text-sm font-medium text-slate-900 ${
+                      onOpenComplaintDetails
+                        ? 'cursor-pointer hover:text-indigo-700 hover:underline'
+                        : 'cursor-default'
+                    }`}
+                  >
+                    {item.title}
+                  </button>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                    <span>{item.category}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{formatAge(item.ageHours)}</span>
+                    {item.needsApproval && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-amber-800">
+                          Awaiting approval
+                        </span>
+                      </>
+                    )}
+                    {item.isOverdue && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-rose-700">Overdue</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+                <StatusBadge status={item.status} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

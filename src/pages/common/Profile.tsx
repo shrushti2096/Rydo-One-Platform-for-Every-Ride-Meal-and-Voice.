@@ -97,8 +97,9 @@ export default function Profile({ onSignIn, onLoggedOut }: ProfileProps) {
   }, [user]);
 
   useEffect(() => {
-    if (!user) {
+    if (!user || (user.role !== 'student' && user.role !== 'driver')) {
       setBusSummary(null);
+      setLoadingBus(false);
       return;
     }
 
@@ -316,8 +317,8 @@ export default function Profile({ onSignIn, onLoggedOut }: ProfileProps) {
             My Profile
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            Sign in to view your details, bus and route, change your password,
-            or log out.
+            Sign in to view your account details, update your phone number,
+            change your password, or log out.
           </p>
           <button
             type="button"

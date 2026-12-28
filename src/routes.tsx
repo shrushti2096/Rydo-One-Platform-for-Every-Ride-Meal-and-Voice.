@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import type { NavTarget } from './components/Navbar';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './hooks/useAuth';
+import AdminBusRoutes from './pages/admin/BusRoutes';
 import AdminDashboard from './pages/admin/Dashboard';
 import AdminUsers from './pages/admin/Users';
 import ComplaintBoard from './pages/common/ComplaintBoard';
@@ -11,9 +12,15 @@ import ForgotPassword from './pages/common/ForgotPassword';
 import Login from './pages/common/Login';
 import Profile from './pages/common/Profile';
 import ResetPassword from './pages/common/ResetPassword';
+import CoordinatorComplaintDetails from './pages/coordinator/ComplaintDetails';
+import CoordinatorComplaints from './pages/coordinator/Complaints';
 import CoordinatorDashboard from './pages/coordinator/Dashboard';
+import CoordinatorFeedback from './pages/coordinator/Feedback';
 import StudentCount from './pages/driver/StudentCount';
 import DriverTrip from './pages/driver/Trip';
+import MessComplaintDetails from './pages/mess/ComplaintDetails';
+import MessComplaints from './pages/mess/Complaints';
+import MessDemand from './pages/mess/Demand';
 import MessDishes from './pages/mess/Dishes';
 import MessFeedback from './pages/mess/Feedback';
 import MessHome from './pages/mess/Home';
@@ -49,17 +56,24 @@ type AppView =
   | 'driver-home'
   | 'driver-students'
   | 'mess-home'
+  | 'mess-demand'
   | 'mess-dishes'
   | 'mess-results'
   | 'mess-publish'
+  | 'mess-complaints'
+  | 'mess-complaint-details'
   | 'mess-feedback'
   | 'coordinator-home'
+  | 'coordinator-complaints'
+  | 'coordinator-complaint-details'
+  | 'coordinator-feedback'
   | 'warden-home'
   | 'warden-complaints'
   | 'warden-complaint-details'
   | 'warden-feedback'
   | 'admin-home'
-  | 'admin-users';
+  | 'admin-users'
+  | 'admin-buses';
 
 const VIEW_PATHS: Record<AppView, string> = {
   root: '/',
@@ -78,17 +92,24 @@ const VIEW_PATHS: Record<AppView, string> = {
   'driver-home': ROLE_HOME_PATHS.driver,
   'driver-students': '/driver/students',
   'mess-home': ROLE_HOME_PATHS.mess,
+  'mess-demand': '/mess/demand',
   'mess-dishes': '/mess/dishes',
   'mess-results': '/mess/results',
   'mess-publish': '/mess/publish',
+  'mess-complaints': '/mess/complaints',
+  'mess-complaint-details': '/mess/complaints',
   'mess-feedback': '/mess/feedback',
   'coordinator-home': ROLE_HOME_PATHS.coordinator,
+  'coordinator-complaints': '/coordinator/complaints',
+  'coordinator-complaint-details': '/coordinator/complaints',
+  'coordinator-feedback': '/coordinator/feedback',
   'warden-home': ROLE_HOME_PATHS.warden,
   'warden-complaints': '/warden/complaints',
   'warden-complaint-details': '/warden/complaints',
   'warden-feedback': '/warden/feedback',
   'admin-home': ROLE_HOME_PATHS.admin,
   'admin-users': '/admin/users',
+  'admin-buses': '/admin/buses',
 };
 
 const ROLE_HOME_VIEWS: Record<UserRole, AppView> = {
@@ -102,6 +123,26 @@ const ROLE_HOME_VIEWS: Record<UserRole, AppView> = {
 
 function parseWardenComplaintId(pathname: string): string {
   const match = pathname.match(/^\/warden\/complaints\/([^/]+)\/?$/);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function parseMessComplaintId(pathname: string): string {
+  const match = pathname.match(/^\/mess\/complaints\/([^/]+)\/?$/);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function parseCoordinatorComplaintId(pathname: string): string {
+  const match = pathname.match(/^\/coordinator\/complaints\/([^/]+)\/?$/);
   if (!match) return '';
   try {
     return decodeURIComponent(match[1]);
@@ -136,16 +177,25 @@ function resolveInitialView(): AppView {
     return 'driver-students';
   }
   if (path === '/driver') return 'driver-home';
+  if (path === '/mess/demand') return 'mess-demand';
   if (path === '/mess/dishes') return 'mess-dishes';
   if (path === '/mess/results') return 'mess-results';
   if (path === '/mess/publish' || path === '/mess/menu') return 'mess-publish';
+  if (parseMessComplaintId(path)) return 'mess-complaint-details';
+  if (path === '/mess/complaints') return 'mess-complaints';
   if (path === '/mess/feedback') return 'mess-feedback';
   if (path === '/mess') return 'mess-home';
+  if (parseCoordinatorComplaintId(path)) return 'coordinator-complaint-details';
+  if (path === '/coordinator/complaints') return 'coordinator-complaints';
+  if (path === '/coordinator/feedback') return 'coordinator-feedback';
   if (path === '/coordinator') return 'coordinator-home';
   if (parseWardenComplaintId(path)) return 'warden-complaint-details';
   if (path === '/warden/complaints') return 'warden-complaints';
   if (path === '/warden/feedback') return 'warden-feedback';
   if (path === '/warden') return 'warden-home';
+  if (path === '/admin/buses' || path === '/admin/bus-routes') {
+    return 'admin-buses';
+  }
   if (path === '/admin/users') return 'admin-users';
   if (path === '/admin') return 'admin-home';
   return 'root';
@@ -185,7 +235,16 @@ export const appRouteGroups: RouteSection[] = [
   },
   {
     group: 'mess',
-    routes: ['Home.tsx', 'Dishes.tsx', 'Results.tsx', 'PublishMenu.tsx', 'Feedback.tsx'],
+    routes: [
+      'Home.tsx',
+      'Demand.tsx',
+      'Dishes.tsx',
+      'Results.tsx',
+      'PublishMenu.tsx',
+      'Complaints.tsx',
+      'ComplaintDetails.tsx',
+      'Feedback.tsx',
+    ],
   },
   {
     group: 'coordinator',
@@ -197,7 +256,7 @@ export const appRouteGroups: RouteSection[] = [
   },
   {
     group: 'admin',
-    routes: ['Dashboard.tsx', 'Users.tsx', 'Roles.tsx', 'BusRoutes.tsx'],
+    routes: ['Dashboard.tsx', 'Users.tsx', 'BusRoutes.tsx'],
   },
 ];
 
@@ -206,15 +265,27 @@ function getActiveNavTarget(view: AppView): NavTarget {
   if (view === 'mess-menu' || view === 'voting') return 'mess-menu';
   if (view === 'complaint-board') return 'complaint-board';
   if (view === 'driver-students') return 'driver-students';
+  if (view === 'mess-demand') return 'mess-demand';
   if (view === 'mess-dishes') return 'mess-dishes';
   if (view === 'mess-results') return 'mess-results';
   if (view === 'mess-publish') return 'mess-publish';
+  if (view === 'mess-complaints' || view === 'mess-complaint-details') {
+    return 'mess-complaints';
+  }
   if (view === 'mess-feedback') return 'mess-feedback';
+  if (
+    view === 'coordinator-complaints' ||
+    view === 'coordinator-complaint-details'
+  ) {
+    return 'coordinator-complaints';
+  }
+  if (view === 'coordinator-feedback') return 'coordinator-feedback';
   if (view === 'warden-complaints' || view === 'warden-complaint-details') {
     return 'warden-complaints';
   }
   if (view === 'warden-feedback') return 'warden-feedback';
   if (view === 'admin-users') return 'admin-users';
+  if (view === 'admin-buses') return 'admin-buses';
   if (view === 'track-complaint' || view === 'raise-complaint') {
     return 'track-complaint';
   }
@@ -234,8 +305,11 @@ export function AppRoutes() {
   const { user, loading, isPasswordRecovery, signOut } = useAuth();
   const [view, setView] = useState<AppView>(resolveInitialView);
   const [trackedCode, setTrackedCode] = useState('');
-  const [selectedComplaintId, setSelectedComplaintId] = useState(() =>
-    parseWardenComplaintId(window.location.pathname)
+  const [selectedComplaintId, setSelectedComplaintId] = useState(
+    () =>
+      parseWardenComplaintId(window.location.pathname) ||
+      parseMessComplaintId(window.location.pathname) ||
+      parseCoordinatorComplaintId(window.location.pathname)
   );
 
   const navigate = useCallback((nextView: AppView, replace = false) => {
@@ -262,6 +336,28 @@ export function AppRoutes() {
     window.scrollTo({ top: 0 });
   }, []);
 
+  const openMessComplaintDetails = useCallback((complaintId: string) => {
+    const encoded = encodeURIComponent(complaintId);
+    const targetPath = `/mess/complaints/${encoded}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setSelectedComplaintId(complaintId);
+    setView('mess-complaint-details');
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const openCoordinatorComplaintDetails = useCallback((complaintId: string) => {
+    const encoded = encodeURIComponent(complaintId);
+    const targetPath = `/coordinator/complaints/${encoded}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setSelectedComplaintId(complaintId);
+    setView('coordinator-complaint-details');
+    window.scrollTo({ top: 0 });
+  }, []);
+
   const navigateRoleHome = useCallback(
     (role: UserRole, replace = false) => {
       navigate(ROLE_HOME_VIEWS[role], replace);
@@ -282,7 +378,11 @@ export function AppRoutes() {
 
   useEffect(() => {
     function handlePopState() {
-      setSelectedComplaintId(parseWardenComplaintId(window.location.pathname));
+      setSelectedComplaintId(
+        parseWardenComplaintId(window.location.pathname) ||
+          parseMessComplaintId(window.location.pathname) ||
+          parseCoordinatorComplaintId(window.location.pathname)
+      );
       setView(resolveInitialView());
     }
     window.addEventListener('popstate', handlePopState);
@@ -411,7 +511,13 @@ export function AppRoutes() {
                   : undefined
               }
               onOpenComplaintDetails={
-                user?.role === 'warden' ? openWardenComplaintDetails : undefined
+                user?.role === 'warden'
+                  ? openWardenComplaintDetails
+                  : user?.role === 'mess'
+                    ? openMessComplaintDetails
+                    : user?.role === 'coordinator'
+                      ? openCoordinatorComplaintDetails
+                      : undefined
               }
             />
           </div>
@@ -453,14 +559,28 @@ export function AppRoutes() {
           onGoToRoleHome={handleGoToRoleHome}
         >
           <MessHome
+            onOpenDemand={() => navigate('mess-demand')}
             onOpenDishes={() => navigate('mess-dishes')}
             onOpenResults={() => navigate('mess-results')}
             onOpenPublishMenu={() => navigate('mess-publish')}
+            onOpenComplaints={() => navigate('mess-complaints')}
+            onOpenComplaintDetails={openMessComplaintDetails}
             onOpenFeedback={() => navigate('mess-feedback')}
             onOpenProfile={() => navigate('profile')}
             onOpenBoard={() => navigate('complaint-board')}
             onSignOut={() => navigate('login', true)}
           />
+        </ProtectedRoute>
+      );
+      break;
+    case 'mess-demand':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['mess']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <MessDemand onBackToHome={() => navigate('mess-home')} />
         </ProtectedRoute>
       );
       break;
@@ -508,6 +628,36 @@ export function AppRoutes() {
         </ProtectedRoute>
       );
       break;
+    case 'mess-complaints':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['mess']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <MessComplaints
+            onOpenDetails={openMessComplaintDetails}
+            onOpenBoard={() => navigate('complaint-board')}
+            onBackToHome={() => navigate('mess-home')}
+          />
+        </ProtectedRoute>
+      );
+      break;
+    case 'mess-complaint-details':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['mess']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <MessComplaintDetails
+            complaintId={selectedComplaintId}
+            onBack={() => navigate('mess-complaints')}
+            onOpenBoard={() => navigate('complaint-board')}
+          />
+        </ProtectedRoute>
+      );
+      break;
     case 'mess-feedback':
       pageContent = (
         <ProtectedRoute
@@ -530,9 +680,56 @@ export function AppRoutes() {
           onGoToRoleHome={handleGoToRoleHome}
         >
           <CoordinatorDashboard
+            onOpenComplaints={() => navigate('coordinator-complaints')}
+            onOpenComplaintDetails={openCoordinatorComplaintDetails}
+            onOpenFeedback={() => navigate('coordinator-feedback')}
             onOpenProfile={() => navigate('profile')}
             onOpenBoard={() => navigate('complaint-board')}
             onSignOut={() => navigate('login', true)}
+          />
+        </ProtectedRoute>
+      );
+      break;
+    case 'coordinator-complaints':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['coordinator']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <CoordinatorComplaints
+            onOpenDetails={openCoordinatorComplaintDetails}
+            onBackToDashboard={() => navigate('coordinator-home')}
+            onOpenBoard={() => navigate('complaint-board')}
+          />
+        </ProtectedRoute>
+      );
+      break;
+    case 'coordinator-complaint-details':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['coordinator']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <CoordinatorComplaintDetails
+            complaintId={selectedComplaintId}
+            onBack={() => navigate('coordinator-complaints')}
+            onOpenBoard={() => navigate('complaint-board')}
+          />
+        </ProtectedRoute>
+      );
+      break;
+    case 'coordinator-feedback':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['coordinator']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <CoordinatorFeedback
+            onBackToDashboard={() => navigate('coordinator-home')}
+            onOpenComplaints={() => navigate('coordinator-complaints')}
           />
         </ProtectedRoute>
       );
@@ -608,6 +805,7 @@ export function AppRoutes() {
         >
           <AdminDashboard
             onManageUsers={() => navigate('admin-users')}
+            onManageBusRoutes={() => navigate('admin-buses')}
             onOpenProfile={() => navigate('profile')}
             onOpenBoard={() => navigate('complaint-board')}
             onSignOut={() => navigate('login', true)}
@@ -623,6 +821,20 @@ export function AppRoutes() {
           onGoToRoleHome={handleGoToRoleHome}
         >
           <AdminUsers onBackToDashboard={() => navigate('admin-home')} />
+        </ProtectedRoute>
+      );
+      break;
+    case 'admin-buses':
+      pageContent = (
+        <ProtectedRoute
+          allowedRoles={['admin']}
+          onUnauthenticated={handleUnauthenticated}
+          onGoToRoleHome={handleGoToRoleHome}
+        >
+          <AdminBusRoutes
+            onBackToDashboard={() => navigate('admin-home')}
+            onManageUsers={() => navigate('admin-users')}
+          />
         </ProtectedRoute>
       );
       break;

@@ -13,8 +13,10 @@ import {
   UtensilsCrossed,
   Vote,
 } from 'lucide-react';
+import { StudentMealRsvp } from '../../components/StudentMealRsvp';
 import { useAuth } from '../../hooks/useAuth';
-import { supabaseConfig } from '../../lib/supabase';
+import { getTodayIsoDate, getTodayWeekdayName } from '../../lib/mess';
+import { isSupabaseConfigured, supabase, supabaseConfig } from '../../lib/supabase';
 
 export type StudentDestination =
   | 'live-bus'
@@ -33,12 +35,20 @@ interface StudentHomeProps {
 
 type MealType = 'breakfast' | 'lunch' | 'snacks' | 'dinner';
 
-interface DishRow {
+interface PublishedMenuRow {
   id?: string | number;
-  name: string;
+  menu_date?: string | null;
+  day_of_week?: string | null;
   meal_type: string;
+  dish_name: string;
   is_veg?: boolean | null;
-  active?: boolean | null;
+}
+
+interface MenuDisplayItem {
+  id: string;
+  name: string;
+  mealType: MealType;
+  isVeg: boolean | null;
 }
 
 interface BusRouteRow {
@@ -151,7 +161,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
     getDefaultMealFilter()
   );
 
-  const [dishes, setDishes] = useState<DishRow[]>([]);
+  const [menuItems, setMenuItems] = useState<MenuDisplayItem[]>([]);
   const [menuLoading, setMenuLoading] = useState(true);
   const [menuError, setMenuError] = useState<string | null>(null);
 
@@ -183,22 +193,48 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
     setMenuError(null);
     setBusError(null);
 
-    const dishesRequest = fetch(
-      `${baseUrl}/rest/v1/dishes?select=id,name,meal_type,is_veg,active&active=eq.true&order=meal_type.asc,name.asc`,
+    const todayIso = getTodayIsoDate();
+    const todayWeekday = getTodayWeekdayName().toLowerCase();
+
+    const menuRequest = fetch(
+      `${baseUrl}/rest/v1/mess_menu?select=id,menu_date,day_of_week,meal_type,dish_name,is_veg&order=meal_type.asc,dish_name.asc`,
       { headers }
     )
       .then(async (response) => {
         if (response.status === 404) {
-          return { rows: [] as DishRow[], error: null };
+          return { rows: [] as MenuDisplayItem[], error: null };
         }
         if (!response.ok) {
-          throw new Error('Could not load mess dishes right now.');
+          throw new Error("Could not load today's published mess menu right now.");
         }
-        const data = (await response.json()) as DishRow[];
-        return { rows: Array.isArray(data) ? data : [], error: null };
+        const data = (await response.json()) as PublishedMenuRow[];
+        if (!Array.isArray(data)) {
+          return { rows: [] as MenuDisplayItem[], error: null };
+        }
+        const datedToday = data.filter(
+          (row) => row.menu_date && row.menu_date.slice(0, 10) === todayIso
+        );
+        const selected =
+          datedToday.length > 0
+            ? datedToday
+            : data.filter(
+                (row) =>
+                  !row.menu_date &&
+                  row.day_of_week?.trim().toLowerCase() === todayWeekday
+              );
+
+        const mapped: MenuDisplayItem[] = selected
+          .filter((row) => Boolean(row.dish_name?.trim()))
+          .map((row, idx) => ({
+            id: String(row.id ?? `menu-${todayIso}-${idx}`),
+            name: row.dish_name.trim(),
+            mealType: normalizeMealType(row.meal_type),
+            isVeg: typeof row.is_veg === 'boolean' ? row.is_veg : null,
+          }));
+        return { rows: mapped, error: null };
       })
       .catch((err: unknown) => ({
-        rows: [] as DishRow[],
+        rows: [] as MenuDisplayItem[],
         error:
           err instanceof Error
             ? err.message
@@ -227,13 +263,13 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
             : 'Unable to reach the bus tracking service.',
       }));
 
-    const [dishesResult, busesResult] = await Promise.all([
-      dishesRequest,
+    const [menuResult, busesResult] = await Promise.all([
+      menuRequest,
       busesRequest,
     ]);
 
-    setDishes(dishesResult.rows);
-    setMenuError(dishesResult.error);
+    setMenuItems(menuResult.rows);
+    setMenuError(menuResult.error);
     setMenuLoading(false);
 
     setRoutes(busesResult.rows);
@@ -245,15 +281,32 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
     void loadDashboardData();
   }, [loadDashboardData]);
 
-  const groupedDishes: Record<MealType, DishRow[]> = {
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+
+    const channel = supabase
+      .channel('student-home-menu-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'mess_menu' },
+        () => void loadDashboardData()
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [loadDashboardData]);
+
+  const groupedDishes: Record<MealType, MenuDisplayItem[]> = {
     breakfast: [],
     lunch: [],
     snacks: [],
     dinner: [],
   };
 
-  for (const dish of dishes) {
-    groupedDishes[normalizeMealType(dish.meal_type)].push(dish);
+  for (const item of menuItems) {
+    groupedDishes[item.mealType].push(item);
   }
 
   const visibleMeals = selectedMeal === 'all' ? MEAL_ORDER : [selectedMeal];
@@ -390,11 +443,11 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
                   aria-hidden="true"
                 />
                 <p className="mt-2.5 text-sm font-medium text-slate-900">
-                  No menu dishes published yet
+                  Today&apos;s menu hasn&apos;t been published yet
                 </p>
                 <p className="mt-1 text-xs text-slate-600">
-                  Once mess staff publish dishes to the database, they will
-                  appear here automatically.
+                  Once mess staff publish today&apos;s menu, it will appear here
+                  automatically.
                 </p>
                 <button
                   type="button"
@@ -421,21 +474,21 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
                         </span>
                       </div>
                       <ul className="mt-2.5 divide-y divide-slate-100">
-                        {items.map((dish, idx) => (
+                        {items.map((dish) => (
                           <li
-                            key={dish.id ?? `${meal}-${dish.name}-${idx}`}
+                            key={dish.id}
                             className="flex items-center justify-between gap-3 py-2 text-sm"
                           >
                             <span className="text-slate-800">{dish.name}</span>
-                            {typeof dish.is_veg === 'boolean' && (
+                            {dish.isVeg !== null && (
                               <span
                                 className={`text-xs font-medium whitespace-nowrap shrink-0 ${
-                                  dish.is_veg
+                                  dish.isVeg
                                     ? 'text-emerald-700'
                                     : 'text-amber-800'
                                 }`}
                               >
-                                {dish.is_veg ? 'Veg' : 'Non-veg'}
+                                {dish.isVeg ? 'Veg' : 'Non-veg'}
                               </span>
                             )}
                           </li>
@@ -560,6 +613,9 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
           </div>
         </section>
       </div>
+
+      {/* Student Meal Attendance (RSVP before IST cutoff) */}
+      <StudentMealRsvp />
 
       {/* Shortcuts */}
       <section aria-labelledby="shortcuts-heading" className="space-y-4">
