@@ -10,6 +10,7 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { getTodayIstDate } from '../../lib/mess';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
 type MealType = 'breakfast' | 'lunch' | 'snacks' | 'dinner';
@@ -69,11 +70,6 @@ function normalizeMealType(raw?: string | null): MealType {
   return 'lunch';
 }
 
-/** Matches Postgres `current_date` (UTC on Supabase). */
-function getTodayUtcDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 function formatCountdown(msRemaining: number): string {
   if (msRemaining <= 0) return 'Closed';
   const totalSeconds = Math.floor(msRemaining / 1000);
@@ -125,7 +121,16 @@ export default function Voting() {
       setError(null);
 
       try {
-        const todayUtc = getTodayUtcDate();
+        // Aligns with Postgres IST vote_date (migration 016); falls back to local IST date.
+        let activeVoteDate = getTodayIstDate();
+        const voteDateRes = await supabase.rpc('get_current_vote_date');
+        if (
+          !voteDateRes.error &&
+          typeof voteDateRes.data === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(voteDateRes.data)
+        ) {
+          activeVoteDate = voteDateRes.data;
+        }
 
         const [pollRes, dishesRes, ownVotesRes] = await Promise.all([
           supabase
@@ -145,7 +150,7 @@ export default function Voting() {
                 .from('dish_votes')
                 .select('id, poll_id, dish_id, dish_name, meal_type, vote_date, created_at')
                 .eq('student_id', user.id)
-                .eq('vote_date', todayUtc)
+                .eq('vote_date', activeVoteDate)
             : Promise.resolve({ data: [] as OwnVoteRow[], error: null }),
         ]);
 

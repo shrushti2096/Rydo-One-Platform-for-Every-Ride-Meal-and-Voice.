@@ -132,7 +132,7 @@ export default function ResetPassword({
           ) : (
             <img
               src="/icon.png"
-              alt="Smart Hostel"
+              alt="Rydo"
               className="h-10 w-10 rounded-lg object-cover"
               referrerPolicy="no-referrer"
               onError={() => setLogoFailed(true)}
@@ -140,7 +140,7 @@ export default function ResetPassword({
           )}
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-              Smart Hostel
+              Rydo
             </h1>
             <p className="text-xs text-slate-500">
               Set a new account password

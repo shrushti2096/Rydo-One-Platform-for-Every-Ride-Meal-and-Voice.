@@ -15,8 +15,12 @@ import {
 } from 'lucide-react';
 import { StudentMealRsvp } from '../../components/StudentMealRsvp';
 import { useAuth } from '../../hooks/useAuth';
-import { getTodayIsoDate, getTodayWeekdayName } from '../../lib/mess';
-import { isSupabaseConfigured, supabase, supabaseConfig } from '../../lib/supabase';
+import {
+  getTodayIstDate,
+  getTodayIstWeekdayName,
+  isMissingTableError,
+} from '../../lib/mess';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
 export type StudentDestination =
   | 'live-bus'
@@ -170,10 +174,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
   const [busError, setBusError] = useState<string | null>(null);
 
   const loadDashboardData = useCallback(async () => {
-    const baseUrl = supabaseConfig.url.replace(/\/+$/, '');
-    const anonKey = supabaseConfig.anonKey;
-
-    if (!baseUrl || !anonKey) {
+    if (!isSupabaseConfigured) {
       const msg =
         'Supabase configuration is missing. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.';
       setMenuError(msg);
@@ -183,41 +184,37 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
       return;
     }
 
-    const headers = {
-      apikey: anonKey,
-      Authorization: `Bearer ${anonKey}`,
-    };
-
     setMenuLoading(true);
     setBusLoading(true);
     setMenuError(null);
     setBusError(null);
 
-    const todayIso = getTodayIsoDate();
-    const todayWeekday = getTodayWeekdayName().toLowerCase();
+    const todayIso = getTodayIstDate();
+    const todayWeekday = getTodayIstWeekdayName().toLowerCase();
 
-    const menuRequest = fetch(
-      `${baseUrl}/rest/v1/mess_menu?select=id,menu_date,day_of_week,meal_type,dish_name,is_veg&order=meal_type.asc,dish_name.asc`,
-      { headers }
-    )
-      .then(async (response) => {
-        if (response.status === 404) {
-          return { rows: [] as MenuDisplayItem[], error: null };
-        }
-        if (!response.ok) {
+    const menuRequest = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('mess_menu')
+          .select('id, menu_date, day_of_week, meal_type, dish_name, is_veg')
+          .order('meal_type', { ascending: true })
+          .order('dish_name', { ascending: true });
+
+        if (error) {
+          if (isMissingTableError(error)) {
+            return { rows: [] as MenuDisplayItem[], error: null };
+          }
           throw new Error("Could not load today's published mess menu right now.");
         }
-        const data = (await response.json()) as PublishedMenuRow[];
-        if (!Array.isArray(data)) {
-          return { rows: [] as MenuDisplayItem[], error: null };
-        }
-        const datedToday = data.filter(
+
+        const rows = (data ?? []) as PublishedMenuRow[];
+        const datedToday = rows.filter(
           (row) => row.menu_date && row.menu_date.slice(0, 10) === todayIso
         );
         const selected =
           datedToday.length > 0
             ? datedToday
-            : data.filter(
+            : rows.filter(
                 (row) =>
                   !row.menu_date &&
                   row.day_of_week?.trim().toLowerCase() === todayWeekday
@@ -232,36 +229,46 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
             isVeg: typeof row.is_veg === 'boolean' ? row.is_veg : null,
           }));
         return { rows: mapped, error: null };
-      })
-      .catch((err: unknown) => ({
-        rows: [] as MenuDisplayItem[],
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Unable to reach the mess menu service.',
-      }));
+      } catch (err: unknown) {
+        return {
+          rows: [] as MenuDisplayItem[],
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach the mess menu service.',
+        };
+      }
+    })();
 
-    const busesRequest = fetch(
-      `${baseUrl}/rest/v1/bus_routes?select=code,name,capacity,active&active=eq.true&order=code.asc`,
-      { headers }
-    )
-      .then(async (response) => {
-        if (response.status === 404) {
-          return { rows: [] as BusRouteRow[], error: null };
-        }
-        if (!response.ok) {
+    const busesRequest = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('bus_routes')
+          .select('code, name, capacity, active')
+          .eq('active', true)
+          .order('code', { ascending: true });
+
+        if (error) {
+          if (isMissingTableError(error)) {
+            return { rows: [] as BusRouteRow[], error: null };
+          }
           throw new Error('Could not load bus routes right now.');
         }
-        const data = (await response.json()) as BusRouteRow[];
-        return { rows: Array.isArray(data) ? data : [], error: null };
-      })
-      .catch((err: unknown) => ({
-        rows: [] as BusRouteRow[],
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Unable to reach the bus tracking service.',
-      }));
+
+        return {
+          rows: Array.isArray(data) ? (data as BusRouteRow[]) : [],
+          error: null,
+        };
+      } catch (err: unknown) {
+        return {
+          rows: [] as BusRouteRow[],
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach the bus tracking service.',
+        };
+      }
+    })();
 
     const [menuResult, busesResult] = await Promise.all([
       menuRequest,

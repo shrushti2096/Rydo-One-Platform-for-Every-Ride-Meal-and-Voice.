@@ -242,10 +242,11 @@ Deno.serve(async (req: Request) => {
     const directionalStops =
       direction === 'to_hostel' ? [...orderedStops].reverse() : orderedStops;
 
-    // Determine confirmed destination endpoint (never guessed!)
+    // Determine confirmed destination endpoint (never guessed or unconfirmed!)
     let destPoint: { lat: number; lng: number; label: string } | null = null;
     if (
       direction === 'to_college' &&
+      routeRow?.college_confirmed === true &&
       isValidCoord(routeRow?.college_lat, routeRow?.college_lng)
     ) {
       destPoint = {
@@ -255,6 +256,7 @@ Deno.serve(async (req: Request) => {
       };
     } else if (
       direction === 'to_hostel' &&
+      routeRow?.hostel_confirmed === true &&
       isValidCoord(routeRow?.hostel_lat, routeRow?.hostel_lng)
     ) {
       destPoint = {

@@ -9,7 +9,7 @@ import {
   Vote,
   X,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase, supabaseConfig } from '../../lib/supabase';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
 export type MessMenuDestination = 'voting' | 'feedback';
 
@@ -100,10 +100,7 @@ export default function MessMenu({ onNavigate }: MessMenuProps) {
   const [searchQuery, setSearchQuery] = useState('');
 
   const loadMenu = useCallback(async (isManualRefresh = false) => {
-    const baseUrl = supabaseConfig.url.replace(/\/+$/, '');
-    const anonKey = supabaseConfig.anonKey;
-
-    if (!baseUrl || !anonKey) {
+    if (!isSupabaseConfigured) {
       setError(
         'Supabase configuration is missing. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
       );
@@ -111,11 +108,6 @@ export default function MessMenu({ onNavigate }: MessMenuProps) {
       setRefreshing(false);
       return;
     }
-
-    const headers = {
-      apikey: anonKey,
-      Authorization: `Bearer ${anonKey}`,
-    };
 
     if (isManualRefresh) {
       setRefreshing(true);
@@ -125,49 +117,57 @@ export default function MessMenu({ onNavigate }: MessMenuProps) {
     setError(null);
 
     try {
-      // Try the published mess_menu schedule first.
-      const publishedRes = await fetch(
-        `${baseUrl}/rest/v1/mess_menu?select=id,day_of_week,menu_date,meal_type,dish_name,is_veg&order=menu_date.asc,meal_type.asc`,
-        { headers }
-      );
+      // Try the published mess_menu schedule first using the authenticated client.
+      const publishedRes = await supabase
+        .from('mess_menu')
+        .select('id, day_of_week, menu_date, meal_type, dish_name, is_veg')
+        .order('menu_date', { ascending: true })
+        .order('meal_type', { ascending: true });
 
-      if (publishedRes.ok) {
-        const rows = (await publishedRes.json()) as PublishedMenuRow[];
-        if (Array.isArray(rows) && rows.length > 0) {
-          const mapped: MenuItem[] = rows
-            .filter((r) => typeof r.dish_name === 'string' && r.dish_name.trim())
-            .map((r, idx) => ({
-              id: String(r.id ?? `menu-${idx}`),
-              name: r.dish_name!.trim(),
-              mealType: normalizeMealType(r.meal_type),
-              isVeg: typeof r.is_veg === 'boolean' ? r.is_veg : null,
-              dayLabel: formatDayLabel(r),
-            }));
-          setItems(mapped);
-          setDataSource('published');
-          setLastUpdated(new Date());
-          return;
-        }
+      if (!publishedRes.error && Array.isArray(publishedRes.data) && publishedRes.data.length > 0) {
+        const rows = publishedRes.data as PublishedMenuRow[];
+        const mapped: MenuItem[] = rows
+          .filter((r) => typeof r.dish_name === 'string' && r.dish_name.trim())
+          .map((r, idx) => ({
+            id: String(r.id ?? `menu-${idx}`),
+            name: r.dish_name!.trim(),
+            mealType: normalizeMealType(r.meal_type),
+            isVeg: typeof r.is_veg === 'boolean' ? r.is_veg : null,
+            dayLabel: formatDayLabel(r),
+          }));
+        setItems(mapped);
+        setDataSource('published');
+        setLastUpdated(new Date());
+        return;
       }
 
       // Fall back to active dishes from supabase/seed.sql if mess_menu is missing or empty.
-      const dishesRes = await fetch(
-        `${baseUrl}/rest/v1/dishes?select=id,name,meal_type,is_veg,active&active=eq.true&order=meal_type.asc,name.asc`,
-        { headers }
-      );
+      const dishesRes = await supabase
+        .from('dishes')
+        .select('id, name, meal_type, is_veg, active')
+        .eq('active', true)
+        .order('meal_type', { ascending: true })
+        .order('name', { ascending: true });
 
-      if (dishesRes.status === 404) {
+      if (
+        dishesRes.error &&
+        (dishesRes.error.code === 'PGRST205' ||
+          dishesRes.error.code === '42P01' ||
+          /could not find the table|does not exist|schema cache/i.test(
+            dishesRes.error.message ?? ''
+          ))
+      ) {
         setItems([]);
         setDataSource('dishes');
         setLastUpdated(new Date());
         return;
       }
 
-      if (!dishesRes.ok) {
+      if (dishesRes.error) {
         throw new Error('Could not load the mess menu from Supabase.');
       }
 
-      const dishRows = (await dishesRes.json()) as DishRow[];
+      const dishRows = (dishesRes.data ?? []) as DishRow[];
       const mappedDishes: MenuItem[] = Array.isArray(dishRows)
         ? dishRows.map((d, idx) => ({
             id: String(d.id ?? `dish-${idx}`),

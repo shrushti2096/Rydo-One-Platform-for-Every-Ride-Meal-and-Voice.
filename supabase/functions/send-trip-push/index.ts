@@ -42,7 +42,7 @@ function buildCorsHeaders(req: Request): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     Vary: 'Origin',
   };
 }
@@ -105,7 +105,7 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
-  if (req.method !== 'POST') {
+  if (req.method !== 'GET' && req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
       status: 405,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -147,6 +147,26 @@ Deno.serve(async (req: Request) => {
     const admin = createClient(supabaseUrl, supabaseServiceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
+
+    // Public-key lookup for logged-in browsers when VITE_VAPID_PUBLIC_KEY is not set.
+    // Strictly returns the PUBLIC key only — never VAPID_PRIVATE_KEY.
+    if (req.method === 'GET') {
+      const publicKey = (
+        Deno.env.get('VAPID_PUBLIC_KEY') ||
+        Deno.env.get('VITEVAPID_PUBLIC_KEY') ||
+        ''
+      ).trim();
+      if (!publicKey) {
+        return new Response(
+          JSON.stringify({ error: 'VAPID_PUBLIC_KEY is not configured in Supabase secrets.' }),
+          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ vapidPublicKey: publicKey }), {
+        status: 200,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     const body = (await req.json().catch(() => ({}))) as { tripId?: unknown };
     const tripId = typeof body.tripId === 'string' ? body.tripId.trim() : '';
@@ -228,7 +248,11 @@ Deno.serve(async (req: Request) => {
       );
 
     // Check VAPID configuration (VAPID_SUBJECT is strictly the developer contact, never a recipient)
-    const vapidPublic = Deno.env.get('VAPID_PUBLIC_KEY')?.trim();
+    const vapidPublic = (
+      Deno.env.get('VAPID_PUBLIC_KEY') ||
+      Deno.env.get('VITEVAPID_PUBLIC_KEY') ||
+      ''
+    ).trim();
     const vapidPrivate = Deno.env.get('VAPID_PRIVATE_KEY')?.trim();
     const vapidSubject = Deno.env.get('VAPID_SUBJECT')?.trim() ?? '';
 

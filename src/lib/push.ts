@@ -19,8 +19,33 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+let cachedRemoteVapidKey = '';
+
 export function getVapidPublicKey(): string {
-  return (import.meta.env.VITE_VAPID_PUBLIC_KEY ?? '').trim();
+  return (import.meta.env.VITE_VAPID_PUBLIC_KEY ?? '').trim() || cachedRemoteVapidKey;
+}
+
+async function resolveVapidPublicKey(): Promise<string> {
+  const existing = getVapidPublicKey();
+  if (existing) return existing;
+  if (!isSupabaseConfigured) return '';
+
+  try {
+    const { data, error } = await supabase.functions.invoke('send-trip-push', {
+      method: 'GET',
+    });
+    const remoteKey =
+      !error && typeof data?.vapidPublicKey === 'string'
+        ? data.vapidPublicKey.trim()
+        : '';
+    if (remoteKey) {
+      cachedRemoteVapidKey = remoteKey;
+      return remoteKey;
+    }
+  } catch {
+    // Fall back to empty string so UI displays a clear configuration message.
+  }
+  return '';
 }
 
 export function isWebPushSupported(): boolean {
@@ -35,9 +60,22 @@ export function isWebPushSupported(): boolean {
 export function getPushState(): PushSupportState {
   if (!isWebPushSupported()) return 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
-  if (!getVapidPublicKey()) return 'missing-vapid';
+  if (!getVapidPublicKey() && !isSupabaseConfigured) return 'missing-vapid';
   if (Notification.permission === 'granted') return 'granted';
   return 'supported';
+}
+
+function keysMatch(
+  existingKey: ArrayBuffer | null | undefined,
+  expectedKey: Uint8Array<ArrayBuffer>
+): boolean {
+  if (!existingKey) return false;
+  const existingBytes = new Uint8Array(existingKey);
+  if (existingBytes.length !== expectedKey.length) return false;
+  for (let i = 0; i < existingBytes.length; i += 1) {
+    if (existingBytes[i] !== expectedKey[i]) return false;
+  }
+  return true;
 }
 
 export async function enableBusPushNotifications(userId: string): Promise<{
@@ -57,7 +95,7 @@ export async function enableBusPushNotifications(userId: string): Promise<{
     };
   }
 
-  const vapidPublicKey = getVapidPublicKey();
+  // Request permission inside the user click gesture before any network call.
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
     return {
@@ -69,22 +107,29 @@ export async function enableBusPushNotifications(userId: string): Promise<{
     };
   }
 
+  const vapidPublicKey = await resolveVapidPublicKey();
   if (!vapidPublicKey) {
     return {
       ok: false,
       message:
-        'Browser alerts enabled, but VITE_VAPID_PUBLIC_KEY is not configured yet for closed-tab push notifications.',
+        'Browser alerts enabled, but VAPID_PUBLIC_KEY is not configured yet for closed-tab push notifications.',
     };
   }
 
   const registration = await navigator.serviceWorker.register('/sw.js');
   await navigator.serviceWorker.ready;
 
+  const expectedServerKey = urlBase64ToUint8Array(vapidPublicKey);
   let subscription = await registration.pushManager.getSubscription();
+  if (subscription && !keysMatch(subscription.options.applicationServerKey, expectedServerKey)) {
+    // Key rotated since this browser subscribed; replace the stale subscription.
+    await subscription.unsubscribe().catch(() => {});
+    subscription = null;
+  }
   if (!subscription) {
     subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      applicationServerKey: expectedServerKey,
     });
   }
 

@@ -10,6 +10,7 @@ import AdminUsers from './pages/admin/Users';
 import ComplaintBoard from './pages/common/ComplaintBoard';
 import ForgotPassword from './pages/common/ForgotPassword';
 import Login from './pages/common/Login';
+import NotFound from './pages/common/NotFound';
 import Profile from './pages/common/Profile';
 import ResetPassword from './pages/common/ResetPassword';
 import CoordinatorComplaintDetails from './pages/coordinator/ComplaintDetails';
@@ -73,7 +74,8 @@ type AppView =
   | 'warden-feedback'
   | 'admin-home'
   | 'admin-users'
-  | 'admin-buses';
+  | 'admin-buses'
+  | 'not-found';
 
 const VIEW_PATHS: Record<AppView, string> = {
   root: '/',
@@ -110,6 +112,7 @@ const VIEW_PATHS: Record<AppView, string> = {
   'admin-home': ROLE_HOME_PATHS.admin,
   'admin-users': '/admin/users',
   'admin-buses': '/admin/buses',
+  'not-found': '/404',
 };
 
 const ROLE_HOME_VIEWS: Record<UserRole, AppView> = {
@@ -198,7 +201,8 @@ function resolveInitialView(): AppView {
   }
   if (path === '/admin/users') return 'admin-users';
   if (path === '/admin') return 'admin-home';
-  return 'root';
+  if (path === '/' || path === '') return 'root';
+  return 'not-found';
 }
 
 export interface RouteSection {
@@ -215,6 +219,7 @@ export const appRouteGroups: RouteSection[] = [
       'ResetPassword.tsx',
       'Profile.tsx',
       'ComplaintBoard.tsx',
+      'NotFound.tsx',
     ],
   },
   {
@@ -928,6 +933,15 @@ export function AppRoutes() {
             />
           </div>
         </ProtectedRoute>
+      );
+      break;
+    case 'not-found':
+      pageContent = (
+        <NotFound
+          onGoHome={() =>
+            user ? navigateRoleHome(user.role) : navigate('login')
+          }
+        />
       );
       break;
     case 'student-home':

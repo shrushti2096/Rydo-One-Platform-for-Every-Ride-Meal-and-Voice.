@@ -249,6 +249,7 @@ function extractModelText(payload: unknown): string | null {
     return record.output_text;
   }
 
+  // Gemini Interactions API: steps[]
   if (Array.isArray(record.steps)) {
     const parts: string[] = [];
     for (const step of record.steps) {
@@ -272,6 +273,57 @@ function extractModelText(payload: unknown): string | null {
     }
     if (parts.length > 0) {
       return parts.join('');
+    }
+  }
+
+  // Gemini Interactions API: outputs[]
+  if (Array.isArray(record.outputs)) {
+    const parts: string[] = [];
+    for (const out of record.outputs) {
+      if (!out || typeof out !== 'object') continue;
+      const outObj = out as Record<string, unknown>;
+      if (outObj.type === 'text' && typeof outObj.text === 'string') {
+        parts.push(outObj.text);
+      } else if (typeof outObj.text === 'string') {
+        parts.push(outObj.text);
+      } else if (Array.isArray(outObj.content)) {
+        for (const block of outObj.content) {
+          if (
+            block &&
+            typeof block === 'object' &&
+            typeof (block as Record<string, unknown>).text === 'string'
+          ) {
+            parts.push((block as Record<string, unknown>).text as string);
+          }
+        }
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join('');
+    }
+  }
+
+  // Standard Gemini generateContent fallback shape: candidates[0].content.parts[].text
+  if (Array.isArray(record.candidates)) {
+    const parts: string[] = [];
+    for (const cand of record.candidates) {
+      if (!cand || typeof cand !== 'object') continue;
+      const content = (cand as Record<string, unknown>).content;
+      if (!content || typeof content !== 'object') continue;
+      const candParts = (content as Record<string, unknown>).parts;
+      if (!Array.isArray(candParts)) continue;
+      for (const part of candParts) {
+        if (
+          part &&
+          typeof part === 'object' &&
+          typeof (part as Record<string, unknown>).text === 'string'
+        ) {
+          parts.push((part as Record<string, unknown>).text as string);
+        }
+      }
+      if (parts.length > 0) {
+        return parts.join('');
+      }
     }
   }
 
@@ -660,7 +712,6 @@ Deno.serve(async (req: Request) => {
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': geminiApiKey,
-        'User-Agent': 'aistudio-build',
       },
       body: JSON.stringify({
         model: geminiModel,

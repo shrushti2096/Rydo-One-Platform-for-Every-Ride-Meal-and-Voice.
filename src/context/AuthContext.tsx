@@ -96,6 +96,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const authUser = nextSession.user;
       const email = authUser.email ?? '';
 
+      const { data: deactivatedRow, error: deactivatedError } = await supabase
+        .from('deactivated_users')
+        .select('user_id')
+        .eq('user_id', authUser.id)
+        .maybeSingle();
+
+      const missingDeactivatedTable =
+        deactivatedError &&
+        (deactivatedError.code === 'PGRST205' ||
+          deactivatedError.code === '42P01' ||
+          /could not find the table|does not exist|schema cache/i.test(
+            deactivatedError.message ?? ''
+          ));
+
+      if (!missingDeactivatedTable && !deactivatedError && deactivatedRow) {
+        const message =
+          'Your account has been deactivated. Please contact your hostel admin.';
+        await supabase.auth.signOut().catch(() => undefined);
+        setSession(null);
+        setProfile(null);
+        setUser(null);
+        setProfileError(message);
+        return { user: null, error: message };
+      }
+
       const { data, error } = await supabase
         .from('profiles')
         .select('id, full_name, role, student_id, hostel, room_number, phone')
@@ -182,7 +207,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSession(null);
         setProfile(null);
         setUser(null);
-        setProfileError(null);
         setLoading(false);
         return;
       }
@@ -233,17 +257,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setIsPasswordRecovery(false);
       setSession(data.session);
-
-      if (data.session?.access_token) {
-        try {
-          window.sessionStorage.setItem(
-            'smart-hostel-access-token',
-            data.session.access_token
-          );
-        } catch {
-          // Ignore storage errors.
-        }
-      }
 
       const loaded = await loadProfileForSession(data.session);
       if (loaded.error) {

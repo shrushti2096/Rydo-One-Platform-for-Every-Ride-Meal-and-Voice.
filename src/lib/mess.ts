@@ -44,10 +44,26 @@ export function getTodayIsoDate(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getTodayIstDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
 export function getTodayWeekdayName(): string {
   return new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(
     new Date()
   );
+}
+
+export function getTodayIstWeekdayName(): string {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long',
+  }).format(new Date());
 }
 
 /** Converts an ISO timestamp into a local `YYYY-MM-DDTHH:mm` string for <input type="datetime-local">. */

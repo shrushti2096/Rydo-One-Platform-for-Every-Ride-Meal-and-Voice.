@@ -539,6 +539,7 @@ export default function LiveBus() {
         });
         setActiveTrip(null);
         setConfirmedIntent(null);
+        setCachedEta(null);
         setActionNotice('This trip has ended.');
       })
       .on(
@@ -788,7 +789,7 @@ export default function LiveBus() {
     setPushMessage(null);
     try {
       const result = pushSubscribed
-        ? await disableBusPushNotifications()
+        ? await disableBusPushNotifications(user.id)
         : await enableBusPushNotifications(user.id);
       setPushMessage(result.message);
       if (result.ok) {
