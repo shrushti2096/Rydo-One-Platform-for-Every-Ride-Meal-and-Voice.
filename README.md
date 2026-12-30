@@ -66,7 +66,7 @@ Click any role below to inspect what that portal includes:
 
 - **Trip Console**: Two large buttons (**Heading to College** / **Heading to Hostel**), 5–10s live GPS updates, GPS & network health indicators, single-active-trip-per-bus enforcement, and an **End Trip** prompt within **100 m** of the destination.
 - **Student Count**: Real-time count of students waiting at each stop.
-- **Background Tracking Ready**: Includes `capacitor.config.ts` prepared for Capacitor Android background geolocation when the driver's phone is locked.
+- **Background Tracking Ready**: Includes `capacitor.config.json` prepared for Capacitor Android background geolocation when the driver's phone is locked.
 
 </details>
 
@@ -256,7 +256,7 @@ supabase functions deploy summarize-feedback
 ├── supabase/
 │   ├── functions/                   # 7 Deno Edge Functions
 │   └── migrations/                  # 16 sequential SQL migrations (001–016)
-├── capacitor.config.ts              # Capacitor Android config for Rydo Driver
+├── capacitor.config.json            # Capacitor Android config for Rydo Driver
 ├── vercel.json                      # SPA routing rules
 └── .env.example                     # Safe frontend env template
 ```
