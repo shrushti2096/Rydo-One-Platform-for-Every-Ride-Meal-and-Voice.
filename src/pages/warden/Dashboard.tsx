@@ -7,22 +7,35 @@ import {
   Clock,
   FolderOpen,
   Loader2,
+  MapPin,
   MessageSquareText,
   RefreshCw,
   User,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  getDepartureAlertTitle,
+  getDirectionPathLabel,
+  type TripDirection,
+} from '../../lib/busEta';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { ComplaintStatus } from '../../types';
 
 interface WardenDashboardProps {
+  onOpenLiveBus?: () => void;
   onOpenComplaints?: () => void;
   onOpenComplaintDetails?: (complaintId: string) => void;
   onOpenFeedback?: () => void;
   onOpenProfile?: () => void;
   onOpenBoard?: () => void;
   onSignOut?: () => void;
+}
+
+interface ActiveBusTripSummary {
+  id: string;
+  routeCode: string;
+  direction: TripDirection | null;
 }
 
 interface ComplaintSummaryRow {
@@ -88,6 +101,7 @@ function formatAge(ageHours: number): string {
 }
 
 export default function WardenDashboard({
+  onOpenLiveBus,
   onOpenComplaints,
   onOpenComplaintDetails,
   onOpenFeedback,
@@ -102,6 +116,44 @@ export default function WardenDashboard({
   const [error, setError] = useState<string | null>(null);
   const [tableMissing, setTableMissing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [activeBusTrip, setActiveBusTrip] = useState<ActiveBusTripSummary | null>(null);
+
+  const loadActiveBusTrip = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    try {
+      const { data, error: tripErr } = await supabase
+        .from('bus_trips')
+        .select('id, route_code, direction')
+        .eq('status', 'active')
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (tripErr) {
+        if (isMissingTableError(tripErr)) {
+          setActiveBusTrip(null);
+        }
+        return;
+      }
+
+      if (!data) {
+        setActiveBusTrip(null);
+        return;
+      }
+
+      const dir: TripDirection | null =
+        data.direction === 'to_college' || data.direction === 'to_hostel'
+          ? data.direction
+          : null;
+      setActiveBusTrip({
+        id: String(data.id),
+        routeCode: String(data.route_code),
+        direction: dir,
+      });
+    } catch {
+      // Keep previous shuttle status on transient network failure.
+    }
+  }, []);
 
   const loadComplaints = useCallback(async (isManualRefresh = false) => {
     if (!isSupabaseConfigured) {
@@ -184,11 +236,12 @@ export default function WardenDashboard({
 
   useEffect(() => {
     void loadComplaints(false);
-  }, [loadComplaints]);
+    void loadActiveBusTrip();
+  }, [loadComplaints, loadActiveBusTrip]);
 
-  // Keep dashboard counts live when complaints are created or updated.
+  // Keep dashboard counts and active bus status live.
   useEffect(() => {
-    if (!isSupabaseConfigured || tableMissing) return;
+    if (!isSupabaseConfigured) return;
 
     const channel = supabase
       .channel('warden-dashboard-complaints')
@@ -199,12 +252,19 @@ export default function WardenDashboard({
           void loadComplaints(true);
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bus_trips' },
+        () => {
+          void loadActiveBusTrip();
+        }
+      )
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [loadComplaints, tableMissing]);
+  }, [loadComplaints, loadActiveBusTrip]);
 
   const counts = useMemo(() => {
     let pending = 0;
@@ -276,10 +336,10 @@ export default function WardenDashboard({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
+      <header className="rydo-hero-surface flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-end sm:justify-between sm:p-6">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
-            Warden
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-indigo-700">
+            Warden Portal
             {lastUpdated && (
               <>
                 <span className="mx-1.5 text-slate-400" aria-hidden="true">
@@ -291,7 +351,7 @@ export default function WardenDashboard({
               </>
             )}
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Warden Dashboard
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -302,11 +362,25 @@ export default function WardenDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenLiveBus && (
+            <button
+              type="button"
+              onClick={onOpenLiveBus}
+              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/90 px-3.5 py-2 text-sm font-medium text-indigo-800 shadow-xs transition-all hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+            >
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+              <span>Live Bus</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => void loadComplaints(true)}
+            onClick={() => {
+              void loadComplaints(true);
+              void loadActiveBusTrip();
+            }}
             disabled={loading || refreshing}
-            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-sm font-medium text-slate-800 shadow-xs transition-all hover:bg-white hover:border-slate-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <RefreshCw
               className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
@@ -319,7 +393,7 @@ export default function WardenDashboard({
             <button
               type="button"
               onClick={onOpenComplaints}
-              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="rydo-btn-primary inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
             >
               <FolderOpen className="h-4 w-4" aria-hidden="true" />
               <span>Review Complaints</span>
@@ -330,10 +404,10 @@ export default function WardenDashboard({
             <button
               type="button"
               onClick={onOpenBoard}
-              className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 ${
+              className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 ${
                 onOpenComplaints
-                  ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
+                  ? 'border border-slate-200 bg-white/90 text-slate-800 shadow-xs hover:bg-white hover:border-slate-300'
+                  : 'rydo-btn-primary font-semibold'
               }`}
             >
               <MessageSquareText className="h-4 w-4" aria-hidden="true" />
@@ -343,10 +417,39 @@ export default function WardenDashboard({
         </div>
       </header>
 
+      {activeBusTrip && (
+        <section
+          aria-label="Active shuttle alert"
+          className="rydo-banner-enter flex flex-col gap-3 rounded-2xl border border-emerald-200/90 bg-gradient-to-r from-emerald-50/90 via-white to-indigo-50/50 px-5 py-4 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+              <p className="text-sm font-semibold text-emerald-950">
+                Shuttle Live · {activeBusTrip.routeCode} ({getDirectionPathLabel(activeBusTrip.direction)})
+              </p>
+            </div>
+            <p className="text-xs text-emerald-900">
+              {getDepartureAlertTitle(activeBusTrip.direction)}
+            </p>
+          </div>
+          {onOpenLiveBus && (
+            <button
+              type="button"
+              onClick={onOpenLiveBus}
+              className="inline-flex min-h-[38px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:from-emerald-700 hover:to-emerald-800 whitespace-nowrap"
+            >
+              <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Open Live Bus</span>
+            </button>
+          )}
+        </section>
+      )}
+
       {error && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          className="rydo-banner-enter flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-xs"
         >
           <AlertCircle
             className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
@@ -357,7 +460,7 @@ export default function WardenDashboard({
       )}
 
       {tableMissing && (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-sm text-slate-700">
+        <div className="rydo-card rounded-2xl px-4 py-3.5 text-sm text-slate-700">
           <p className="font-medium text-slate-900">
             No complaints table found in Supabase yet
           </p>
@@ -374,111 +477,91 @@ export default function WardenDashboard({
         aria-label="Complaint counts"
         className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
       >
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rydo-tint-amber rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs" style={{ animationDelay: '30ms' }}>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Pending</p>
-            <Clock className="h-4 w-4 text-amber-600" aria-hidden="true" />
+            <p className="text-xs font-semibold text-amber-800">Pending</p>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-amber-600 text-white shadow-xs">
+              <Clock className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+          <p className="mt-3 text-3xl font-bold tracking-tight text-amber-950 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-amber-500" aria-hidden="true" />
             ) : (
               counts.pending
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-amber-800/80">
             Awaiting first review
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rydo-tint-blue rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs" style={{ animationDelay: '75ms' }}>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Open</p>
-            <FolderOpen className="h-4 w-4 text-indigo-700" aria-hidden="true" />
+            <p className="text-xs font-semibold text-blue-800">Open</p>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-xs">
+              <FolderOpen className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+          <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-blue-500" aria-hidden="true" />
             ) : (
               counts.open
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+          <p className="mt-1 text-xs text-slate-600 tabular-nums">
             In progress &amp; escalated
             {counts.escalated > 0 ? ` (${counts.escalated} escalated)` : ''}
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rydo-tint-mint rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs" style={{ animationDelay: '120ms' }}>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Resolved</p>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <p className="text-xs font-semibold text-emerald-800">Resolved</p>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-emerald-700 text-white shadow-xs">
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+          <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-emerald-500" aria-hidden="true" />
             ) : (
               counts.resolved
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+          <p className="mt-1 text-xs text-slate-600 tabular-nums">
             {loading ? '—' : `${resolutionRate}% of ${counts.total} total`}
           </p>
         </div>
 
         <div
-          className={`rounded-xl border p-5 ${
-            !loading && counts.overdue > 0
-              ? 'border-rose-200 bg-rose-50/70'
-              : 'border-slate-200 bg-white'
-          }`}
+          className="rydo-tint-rose rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs"
+          style={{ animationDelay: '165ms' }}
         >
           <div className="flex items-center justify-between gap-2">
-            <p
-              className={`text-xs font-medium ${
-                !loading && counts.overdue > 0
-                  ? 'text-rose-800'
-                  : 'text-slate-500'
-              }`}
-            >
+            <p className="text-xs font-semibold text-rose-800">
               Overdue
             </p>
-            <AlertTriangle
-              className={`h-4 w-4 ${
-                !loading && counts.overdue > 0
-                  ? 'text-rose-600'
-                  : 'text-slate-400'
-              }`}
-              aria-hidden="true"
-            />
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-rose-500 to-rose-700 text-white shadow-xs">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p
-            className={`mt-2 text-3xl font-semibold tracking-tight tabular-nums ${
-              !loading && counts.overdue > 0
-                ? 'text-rose-900'
-                : 'text-slate-900'
-            }`}
-          >
+          <p className="mt-3 text-3xl font-bold tracking-tight text-rose-950 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-rose-500" aria-hidden="true" />
             ) : (
               counts.overdue
             )}
           </p>
-          <p
-            className={`mt-1 text-xs ${
-              !loading && counts.overdue > 0
-                ? 'text-rose-700'
-                : 'text-slate-500'
-            }`}
-          >
+          <p className="mt-1 text-xs text-rose-800/80">
             Past {URGENT_SLA_HOURS}h urgent / {NORMAL_SLA_HOURS}h normal
           </p>
         </div>
       </section>
 
       {/* Progress Breakdown Bar */}
-      <section className="rounded-xl border border-slate-200 bg-white p-6">
+      <section className="rydo-tint-iris rydo-card-rise rounded-2xl p-6 shadow-xs" style={{ animationDelay: '190ms' }}>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
@@ -534,8 +617,8 @@ export default function WardenDashboard({
 
       {/* Attention Needed + Category Breakdown */}
       <div className="grid items-start gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-4">
+        <section className="rydo-tint-coral rydo-card-rise rounded-2xl p-6 shadow-xs lg:col-span-7" style={{ animationDelay: '215ms' }}>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Needs Attention
@@ -554,7 +637,7 @@ export default function WardenDashboard({
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
-                  className="h-16 animate-pulse rounded-lg bg-slate-100"
+                  className="rydo-skeleton h-16 rounded-xl"
                 />
               ))}
             </div>
@@ -630,8 +713,8 @@ export default function WardenDashboard({
           )}
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5">
-          <div className="border-b border-slate-200 pb-4">
+        <section className="rydo-tint-sky rydo-card-rise rounded-2xl p-6 shadow-xs lg:col-span-5" style={{ animationDelay: '245ms' }}>
+          <div className="border-b border-slate-200/80 pb-4">
             <h2 className="text-base font-semibold text-slate-900">
               By Category
             </h2>
@@ -645,7 +728,7 @@ export default function WardenDashboard({
               {[0, 1, 2, 3].map((idx) => (
                 <div
                   key={idx}
-                  className="h-10 animate-pulse rounded-lg bg-slate-100"
+                  className="rydo-skeleton h-10 rounded-xl"
                 />
               ))}
             </div>
@@ -685,49 +768,62 @@ export default function WardenDashboard({
             </ul>
           )}
 
-          {(onOpenComplaints || onOpenBoard || onOpenFeedback || onOpenProfile) && (
-            <div className="mt-6 flex flex-col gap-2.5 border-t border-slate-200 pt-4">
+          {(onOpenLiveBus || onOpenComplaints || onOpenBoard || onOpenFeedback || onOpenProfile) && (
+            <div className="mt-6 flex flex-col gap-2.5 border-t border-slate-200/80 pt-4">
+              {onOpenLiveBus && (
+                <button
+                  type="button"
+                  onClick={onOpenLiveBus}
+                  className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-emerald-200/90 bg-emerald-50/80 px-3.5 py-2 text-xs font-semibold text-emerald-950 transition-all hover:bg-emerald-100/90"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <MapPin className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                    <span>Open Live Bus Map</span>
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 text-emerald-700 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                </button>
+              )}
               {onOpenComplaints && (
                 <button
                   type="button"
                   onClick={onOpenComplaints}
-                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs font-medium text-indigo-900 transition-colors hover:bg-indigo-100"
+                  className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-indigo-200/90 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-900 transition-all hover:bg-indigo-100/90"
                 >
                   <span>Review &amp; approve complaints</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5 text-indigo-700 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </button>
               )}
               {onOpenBoard && (
                 <button
                   type="button"
                   onClick={onOpenBoard}
-                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+                  className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-iris-200/90 bg-iris-50/85 px-3.5 py-2 text-xs font-semibold text-iris-800 transition-all hover:bg-iris-100"
                 >
                   <span>Open public Complaint Board</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5 text-iris-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </button>
               )}
               {onOpenFeedback && (
                 <button
                   type="button"
                   onClick={onOpenFeedback}
-                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+                  className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-amber-200/90 bg-amber-50/85 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-all hover:bg-amber-100"
                 >
                   <span>Read General Feedback</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5 text-amber-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </button>
               )}
               {onOpenProfile && (
                 <button
                   type="button"
                   onClick={onOpenProfile}
-                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+                  className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-sky-200/90 bg-sky-50/85 px-3.5 py-2 text-xs font-semibold text-sky-700 transition-all hover:bg-sky-100"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <User className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    <User className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
                     <span>My Profile</span>
                   </span>
-                  <ArrowRight className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5 text-sky-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </button>
               )}
             </div>

@@ -9,8 +9,12 @@ import {
   formatDurationShort,
   formatRelativeAge,
   formatTimeIst,
+  getDepartureAlertTitle,
   getDirectionDestinationShort,
+  getDirectionEndpoints,
+  getDirectionFromEndpoints,
   getDirectionLabel,
+  getDirectionPathLabel,
   haversineMeters,
   isLocationDelayed,
   isWithinArrivalRadius,
@@ -52,8 +56,30 @@ test('estimateRoughTrip scales distance by road factor and returns future ISO ET
 });
 
 test('direction and formatting helpers format clearly in Asia/Kolkata', () => {
-  assert.equal(getDirectionLabel('to_college'), 'Heading to College');
-  assert.equal(getDirectionLabel('to_hostel'), 'Heading to Hostel');
+  assert.equal(getDirectionLabel('to_college'), 'Hostel → College');
+  assert.equal(getDirectionLabel('to_hostel'), 'College → Hostel');
+  assert.equal(getDirectionPathLabel('to_college'), 'Hostel → College');
+  assert.equal(getDirectionPathLabel('to_hostel'), 'College → Hostel');
+  assert.equal(getDirectionFromEndpoints('college', 'hostel'), 'to_hostel');
+  assert.equal(getDirectionFromEndpoints('hostel', 'college'), 'to_college');
+  assert.equal(getDirectionFromEndpoints('college', 'college'), null);
+  assert.equal(getDirectionFromEndpoints('hostel', 'hostel'), null);
+  assert.deepEqual(getDirectionEndpoints('to_hostel'), {
+    source: 'college',
+    destination: 'hostel',
+  });
+  assert.deepEqual(getDirectionEndpoints('to_college'), {
+    source: 'hostel',
+    destination: 'college',
+  });
+  assert.equal(
+    getDepartureAlertTitle('to_hostel'),
+    'Bus has departed from College, heading to Hostel'
+  );
+  assert.equal(
+    getDepartureAlertTitle('to_college'),
+    'Bus has departed from Hostel, heading to College'
+  );
   assert.equal(getDirectionDestinationShort('to_college'), 'College');
   assert.equal(getDirectionDestinationShort('to_hostel'), 'Hostel');
   assert.equal(formatDistanceKm(850), '850 m');

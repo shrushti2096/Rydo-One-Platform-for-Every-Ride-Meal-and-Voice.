@@ -685,6 +685,7 @@ export function AppRoutes() {
           onGoToRoleHome={handleGoToRoleHome}
         >
           <CoordinatorDashboard
+            onOpenLiveBus={() => navigate('live-bus')}
             onOpenComplaints={() => navigate('coordinator-complaints')}
             onOpenComplaintDetails={openCoordinatorComplaintDetails}
             onOpenFeedback={() => navigate('coordinator-feedback')}
@@ -747,6 +748,7 @@ export function AppRoutes() {
           onGoToRoleHome={handleGoToRoleHome}
         >
           <WardenDashboard
+            onOpenLiveBus={() => navigate('live-bus')}
             onOpenComplaints={() => navigate('warden-complaints')}
             onOpenComplaintDetails={openWardenComplaintDetails}
             onOpenFeedback={() => navigate('warden-feedback')}
@@ -846,7 +848,7 @@ export function AppRoutes() {
     case 'live-bus':
       pageContent = (
         <ProtectedRoute
-          allowedRoles={['student']}
+          allowedRoles={['student', 'coordinator', 'warden']}
           onUnauthenticated={handleUnauthenticated}
           onGoToRoleHome={handleGoToRoleHome}
         >

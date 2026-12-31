@@ -10,6 +10,7 @@ import {
   Loader2,
   MapPin,
   RefreshCw,
+  Users,
   X,
 } from 'lucide-react';
 import { BusMap, type BusEndpoints, type BusStopPoint } from '../../components/BusMap';
@@ -25,6 +26,7 @@ import {
   formatTimeIst,
   getDirectionDestinationShort,
   getDirectionLabel,
+  getDirectionPathLabel,
   isLocationDelayed,
   isValidLatLng,
   type CachedBusEta,
@@ -144,6 +146,14 @@ function mapEtaCacheRow(row: RawEtaCacheRow): CachedBusEta {
 
 export default function LiveBus() {
   const { user } = useAuth();
+  const normalizedRole = (user?.role ?? 'student').toLowerCase();
+  const isStudent = normalizedRole === 'student';
+  const portalLabel =
+    normalizedRole === 'coordinator'
+      ? 'Bus Coordinator Portal'
+      : normalizedRole === 'warden'
+        ? 'Warden Portal'
+        : 'Student Portal';
 
   const [routes, setRoutes] = useState<BusRouteRow[]>([]);
   const [stops, setStops] = useState<BusStopPoint[]>([]);
@@ -155,6 +165,9 @@ export default function LiveBus() {
   const [selectedRouteCode, setSelectedRouteCode] = useState<string>('');
   const [selectedStopOrder, setSelectedStopOrder] = useState<number | null>(null);
   const [confirmedIntent, setConfirmedIntent] = useState<BoardingIntent | null>(null);
+  const [stopCounts, setStopCounts] = useState<Record<number, number>>({});
+  const [totalStudentsComing, setTotalStudentsComing] = useState<number>(0);
+  const [countsUnavailable, setCountsUnavailable] = useState(false);
 
   const [tripAlert, setTripAlert] = useState<TripAlertBanner | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -173,9 +186,14 @@ export default function LiveBus() {
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const activeTripIdRef = useRef<string | null>(null);
   const locationsSupportedRef = useRef(true);
   const etaTableSupportedRef = useRef(true);
   const lastEtaInvokeRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeTripIdRef.current = activeTrip?.id ?? null;
+  }, [activeTrip?.id]);
 
   const fetchLiveLocations = useCallback(async () => {
     if (!isSupabaseConfigured || !locationsSupportedRef.current) return;
@@ -238,12 +256,61 @@ export default function LiveBus() {
     }
   }, []);
 
+  const fetchStopCounts = useCallback(
+    async (routeCode: string, tripId: string | null) => {
+      if (!isSupabaseConfigured || !routeCode || !tripId) {
+        setStopCounts({});
+        setTotalStudentsComing(0);
+        return;
+      }
+      try {
+        const { data, error: rpcErr } = await supabase.rpc('get_bus_stop_counts', {
+          p_route_code: routeCode,
+          p_trip_id: tripId,
+          p_since: null,
+        });
+        if (rpcErr) {
+          if (
+            rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883' ||
+            /not authorized|get_bus_stop_counts/i.test(rpcErr.message ?? '')
+          ) {
+            setCountsUnavailable(true);
+          }
+          return;
+        }
+        setCountsUnavailable(false);
+        const rows = (data ?? []) as Array<{
+          stop_order?: number | string | null;
+          waiting_count?: number | string | null;
+        }>;
+        const nextMap: Record<number, number> = {};
+        let total = 0;
+        for (const row of rows) {
+          const order = Number(row.stop_order);
+          const count = Number(row.waiting_count ?? 0) || 0;
+          if (Number.isFinite(order)) {
+            nextMap[order] = count;
+          }
+          total += count;
+        }
+        setStopCounts(nextMap);
+        setTotalStudentsComing(total);
+      } catch {
+        // Keep last visible count on transient network error.
+      }
+    },
+    []
+  );
+
   const fetchActiveTripAndCheckIn = useCallback(
     async (routeCode: string) => {
       if (!isSupabaseConfigured || !routeCode) {
         setActiveTrip(null);
         setConfirmedIntent(null);
         setCachedEta(null);
+        setStopCounts({});
+        setTotalStudentsComing(0);
         return;
       }
 
@@ -280,12 +347,17 @@ export default function LiveBus() {
         if (!currentTrip) {
           setConfirmedIntent(null);
           setCachedEta(null);
+          setStopCounts({});
+          setTotalStudentsComing(0);
           return;
         }
 
-        await fetchCachedEta(routeCode);
+        await Promise.all([
+          fetchCachedEta(routeCode),
+          fetchStopCounts(routeCode, currentTrip.id),
+        ]);
 
-        if (!user?.id) {
+        if (!user?.id || !isStudent) {
           setConfirmedIntent(null);
           return;
         }
@@ -317,7 +389,7 @@ export default function LiveBus() {
         setLoadingTrip(false);
       }
     },
-    [user?.id]
+    [user?.id, isStudent, fetchCachedEta, fetchStopCounts]
   );
 
   const loadBusData = useCallback(
@@ -446,17 +518,18 @@ export default function LiveBus() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Poll live coordinates & cached ETA periodically as a fallback.
+  // Poll live coordinates, cached ETA & dynamic coming counts periodically as a fallback.
   useEffect(() => {
     if (!isSupabaseConfigured) return;
     const timer = window.setInterval(() => {
       void fetchLiveLocations();
       if (selectedRouteCode && activeTrip) {
         void fetchCachedEta(selectedRouteCode);
+        void fetchStopCounts(selectedRouteCode, activeTrip.id);
       }
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [fetchLiveLocations, fetchCachedEta, selectedRouteCode, activeTrip]);
+  }, [fetchLiveLocations, fetchCachedEta, fetchStopCounts, selectedRouteCode, activeTrip]);
 
   // Subscribe to global trip start notifications (in-app Realtime alerts).
   useEffect(() => {
@@ -529,6 +602,14 @@ export default function LiveBus() {
           },
         }));
       })
+      .on('broadcast', { event: BUS_BOARDING_CHANGED_EVENT }, ({ payload }) => {
+        const msg = payload as Partial<BusBoardingChangedPayload> | null;
+        if (!msg || msg.route_code !== selectedRouteCode) return;
+        const targetTripId = msg.trip_id ?? activeTripIdRef.current;
+        if (targetTripId) {
+          void fetchStopCounts(selectedRouteCode, targetTripId);
+        }
+      })
       .on('broadcast', { event: BUS_TRIP_STOPPED_EVENT }, ({ payload }) => {
         const msg = payload as Partial<BusTripStoppedPayload> | null;
         if (!msg || msg.route_code !== selectedRouteCode) return;
@@ -540,6 +621,8 @@ export default function LiveBus() {
         setActiveTrip(null);
         setConfirmedIntent(null);
         setCachedEta(null);
+        setStopCounts({});
+        setTotalStudentsComing(0);
         setActionNotice('This trip has ended.');
       })
       .on(
@@ -618,7 +701,7 @@ export default function LiveBus() {
       channelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, [selectedRouteCode, fetchActiveTripAndCheckIn]);
+  }, [selectedRouteCode, fetchActiveTripAndCheckIn, fetchStopCounts]);
 
   const routeStops = useMemo(
     () =>
@@ -895,6 +978,8 @@ export default function LiveBus() {
         `Sent to driver for Stop ${selectedStop.stopOrder} · ${selectedStop.name}.`
       );
       await notifyDriverBoardingChanged(selectedRouteCode, activeTrip?.id ?? null);
+      // Immediately refresh our own view because broadcast uses self: false.
+      await fetchStopCounts(selectedRouteCode, activeTrip?.id ?? null);
     } catch {
       setActionError('Network error while sending check-in. Please try again.');
     } finally {
@@ -927,6 +1012,8 @@ export default function LiveBus() {
       setConfirmedIntent(null);
       setActionNotice('Check-in cancelled. You can choose a different stop.');
       await notifyDriverBoardingChanged(routeCode, tripId);
+      // Immediately refresh our own view because broadcast uses self: false.
+      await fetchStopCounts(routeCode, tripId);
     } catch {
       setActionError('Network error while cancelling check-in.');
     } finally {
@@ -943,21 +1030,24 @@ export default function LiveBus() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <header className="rydo-hero-surface flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-end sm:justify-between sm:p-6">
         <div>
-          <p className="text-xs font-medium text-slate-500">
-            Student Portal
-            <span className="mx-1.5" aria-hidden="true">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-indigo-700">
+            {portalLabel}
+            <span className="mx-1.5 text-slate-400" aria-hidden="true">
               ·
             </span>
-            Campus Shuttle
+            <span className="font-medium normal-case tracking-normal text-slate-600">
+              Campus Shuttle
+            </span>
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Live Bus Map
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Track your bus live, pick a stop, and tap &ldquo;I&apos;m coming&rdquo;
-            once per trip.
+            {isStudent
+              ? 'Track your bus live, see how many students are coming, and tap "I\'m coming" once per trip.'
+              : 'Track the live shuttle location, departure path, ETA, and real-time students coming count.'}
           </p>
         </div>
 
@@ -967,10 +1057,10 @@ export default function LiveBus() {
               type="button"
               disabled={pushBusy || !user?.id}
               onClick={() => void handleTogglePushNotifications()}
-              className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 ${
+              className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium shadow-xs transition-all disabled:opacity-60 whitespace-nowrap shrink-0 ${
                 pushSubscribed
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                  ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-indigo-200 bg-indigo-50/90 text-indigo-800 hover:bg-indigo-100'
               }`}
             >
               {pushBusy ? (
@@ -987,7 +1077,7 @@ export default function LiveBus() {
             type="button"
             onClick={() => void loadBusData(true)}
             disabled={loading || refreshing}
-            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white/90 px-4 py-2 text-sm font-medium text-slate-800 shadow-xs transition-all hover:bg-white hover:border-slate-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <RefreshCw
               className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
@@ -1001,7 +1091,7 @@ export default function LiveBus() {
       {pushMessage && (
         <div
           role="status"
-          className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700"
+          className="rydo-banner-enter rydo-card flex items-start justify-between gap-3 rounded-2xl px-4 py-3 text-xs text-slate-700"
         >
           <span>{pushMessage}</span>
           <button
@@ -1018,7 +1108,7 @@ export default function LiveBus() {
       {tripAlert && (
         <div
           role="alert"
-          className="flex items-start justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-950"
+          className="rydo-banner-enter flex items-start justify-between gap-3 rounded-2xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50 via-blue-50/70 to-emerald-50/60 px-4 py-3.5 text-sm text-indigo-950 shadow-sm"
         >
           <span className="flex items-start gap-2.5">
             <Bell className="mt-0.5 h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true" />
@@ -1041,7 +1131,7 @@ export default function LiveBus() {
       {error && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          className="rydo-banner-enter flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-xs"
         >
           <AlertCircle
             className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
@@ -1056,7 +1146,7 @@ export default function LiveBus() {
         <div
           role="tablist"
           aria-label="Select bus route"
-          className="flex items-center gap-1.5 overflow-x-auto rounded-lg bg-slate-100 p-1"
+          className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-200/80 bg-white/75 p-1 shadow-xs"
         >
           {routes.map((route) => {
             const active = route.code === selectedRouteCode;
@@ -1067,16 +1157,19 @@ export default function LiveBus() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => handleSelectRoute(route.code)}
-                className={`min-h-[40px] cursor-pointer rounded-md px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] cursor-pointer rounded-lg px-4 py-2 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-[#0b7e94] via-[#3b68d6] to-[#7c52d6] text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-indigo-50/70 hover:text-indigo-800'
                 }`}
               >
                 <span className="font-mono text-xs tabular-nums">
                   {route.code}
                 </span>
-                <span className="mx-1.5 text-slate-400" aria-hidden="true">
+                <span
+                  className={`mx-1.5 ${active ? 'text-white/70' : 'text-slate-400'}`}
+                  aria-hidden="true"
+                >
                   ·
                 </span>
                 <span>{route.name}</span>
@@ -1116,7 +1209,7 @@ export default function LiveBus() {
           {activeTrip && activeBusLocation && isDelayed && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+              className="rydo-banner-enter flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 shadow-xs"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
               <div>
@@ -1133,12 +1226,20 @@ export default function LiveBus() {
 
           {/* Live ETA strip */}
           {activeTrip && (
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="rydo-tint-teal rydo-card-rise rounded-2xl p-5 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-slate-900">
-                    {getDirectionLabel(tripDirection)}
+                    {tripDirection ? getDirectionPathLabel(tripDirection) : getDirectionLabel(tripDirection)}
                   </span>
+                  {!countsUnavailable && (
+                    <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 tabular-nums">
+                      <Users className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {totalStudentsComing} coming
+                      </span>
+                    </span>
+                  )}
                   {!isDelayed && effectiveDestEta && (
                     <span
                       className={`rounded px-2 py-0.5 text-[11px] font-medium ${
@@ -1287,21 +1388,31 @@ export default function LiveBus() {
         </section>
 
         {/* Stop Picker + I'm Coming */}
-        <aside className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-4">
+        <aside className="rydo-tint-iris rydo-card-rise rounded-2xl p-5 shadow-xs lg:col-span-4" style={{ animationDelay: '70ms' }}>
           <div className="flex items-start justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Stops
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Tap a stop here or on the map to select it.
+                {isStudent
+                  ? 'Tap a stop here or on the map to select it.'
+                  : 'Live boarding counts by stop for the active trip.'}
               </p>
             </div>
-            {routeStops.length > 0 && (
-              <span className="font-mono text-xs tabular-nums text-slate-500">
-                {routeStops.length} total
-              </span>
-            )}
+            <div className="flex flex-col items-end gap-0.5 shrink-0">
+              {activeTrip && !countsUnavailable && (
+                <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 tabular-nums">
+                  <Users className="h-3 w-3" aria-hidden="true" />
+                  <span>{totalStudentsComing} coming</span>
+                </span>
+              )}
+              {routeStops.length > 0 && (
+                <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                  {routeStops.length} stops
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="mt-4">
@@ -1310,7 +1421,7 @@ export default function LiveBus() {
                 {[0, 1, 2, 3].map((idx) => (
                   <div
                     key={idx}
-                    className="h-12 animate-pulse rounded-lg bg-slate-100"
+                    className="rydo-skeleton h-12 rounded-xl"
                   />
                 ))}
               </div>
@@ -1365,15 +1476,22 @@ export default function LiveBus() {
                             {stop.name}
                           </span>
                         </div>
-                        {isConfirmed ? (
-                          <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0">
-                            Coming
-                          </span>
-                        ) : isSelected ? (
-                          <span className="text-xs font-medium text-indigo-700 whitespace-nowrap shrink-0">
-                            Selected
-                          </span>
-                        ) : null}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {activeTrip && !countsUnavailable && (stopCounts[stop.stopOrder] ?? 0) > 0 && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                              {stopCounts[stop.stopOrder]} coming
+                            </span>
+                          )}
+                          {isConfirmed ? (
+                            <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                              You
+                            </span>
+                          ) : isSelected && isStudent ? (
+                            <span className="text-xs font-medium text-indigo-700 whitespace-nowrap">
+                              Selected
+                            </span>
+                          ) : null}
+                        </div>
                       </button>
                     </li>
                   );
@@ -1397,8 +1515,30 @@ export default function LiveBus() {
             </div>
           )}
 
-          {/* "I'm coming" action — strictly one per student per trip */}
-          {confirmedIntent &&
+          {/* "I'm coming" action — students only (strictly one per student per trip) */}
+          {!isStudent ? (
+            <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">
+                  Total students coming
+                </span>
+                <span className="text-base font-semibold text-indigo-800 tabular-nums">
+                  {countsUnavailable ? '—' : totalStudentsComing}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                {activeTrip
+                  ? 'Updated live as students tap "I\'m coming" or cancel. Only anonymous stop counts are shown.'
+                  : 'No active trip right now. Live counts will appear automatically as soon as the driver starts a trip.'}
+              </p>
+              {countsUnavailable && (
+                <p className="text-[11px] text-amber-800">
+                  Run <span className="font-mono">017_departure_alerts_and_live_counts.sql</span>{' '}
+                  in Supabase SQL Editor to enable live counts.
+                </p>
+              )}
+            </div>
+          ) : confirmedIntent &&
           confirmedIntent.routeCode === selectedRouteCode ? (
             <div className="space-y-3">
               <div className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-emerald-900">
@@ -1481,7 +1621,7 @@ export default function LiveBus() {
                 type="button"
                 disabled={!canCheckIn || submittingIntent}
                 onClick={() => void handleImComing()}
-                className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 whitespace-nowrap shrink-0"
+                className="rydo-btn-primary flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-none disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none whitespace-nowrap shrink-0"
               >
                 {submittingIntent ? (
                   <>

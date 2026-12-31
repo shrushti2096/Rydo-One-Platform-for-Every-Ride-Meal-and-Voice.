@@ -1,17 +1,18 @@
 // Supabase Edge Function: send-trip-push
 // Sends a Web Push notification ONCE per trip to EVERY subscribed device of
-// ALL active students when the assigned driver starts a trip.
+// ALL active students, bus coordinators, and wardens when the assigned driver
+// starts a trip.
 //
 // Guarantees:
 // - Verifies caller JWT, active status, and assigned driver/admin role.
 // - Atomically claims trip_notifications.push_sent_at so Web Push is sent at
 //   most once per trip (even if invoked twice or concurrently).
-// - Paginates through all active students and all push_subscriptions rows so
-//   multiple devices per student (and >1000 devices total) are all reached.
+// - Paginates through all active recipient profiles and push_subscriptions rows
+//   so multiple devices per user (and >1000 devices total) are all reached.
 // - Deletes expired/gone subscriptions (HTTP 404 or 410).
 // - Continues sending to remaining devices if one send fails.
 // - VAPID_SUBJECT is strictly the developer contact (mailto: or https://),
-//   never a student or recipient address.
+//   never a recipient address.
 //
 // Secrets required for Web Push (optional — in-app Realtime still works without them):
 //   supabase secrets set VAPID_PUBLIC_KEY=...
@@ -225,13 +226,19 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const routeLabel = route?.name ?? trip.route_code;
     const title =
-      trip.direction === 'to_college'
-        ? 'Bus has started towards College'
-        : trip.direction === 'to_hostel'
-          ? 'Bus has started towards Hostel'
-          : 'Bus trip has started';
-    const bodyText = `${route?.name ?? trip.route_code} is now sharing live GPS location.`;
+      trip.direction === 'to_hostel'
+        ? 'Bus has departed from College, heading to Hostel'
+        : trip.direction === 'to_college'
+          ? 'Bus has departed from Hostel, heading to College'
+          : 'Bus has departed';
+    const bodyText =
+      trip.direction === 'to_hostel'
+        ? `${routeLabel} departed from College and is reaching the Hostel. Live GPS location is now active.`
+        : trip.direction === 'to_college'
+          ? `${routeLabel} departed from Hostel and is heading to College. Live GPS location is now active.`
+          : `${routeLabel} is now sharing live GPS location.`;
 
     // Ensure the single per-trip notification row exists (idempotent with DB trigger)
     await admin
@@ -301,13 +308,20 @@ Deno.serve(async (req: Request) => {
 
     webpush.setVapidDetails(vapidSubject, vapidPublic, vapidPrivate);
 
-    // Load ALL active students and ALL subscribed devices (paginated past Supabase's 1000-row default)
-    const [students, deactivatedAll, allSubs] = await Promise.all([
-      fetchAllRows<{ id: string }>((from, to) =>
+    const RECIPIENT_ROLES = new Set([
+      'student',
+      'coordinator',
+      'bus_coordinator',
+      'warden',
+    ]);
+
+    // Load ALL active students, bus coordinators & wardens and ALL subscribed devices
+    // (paginated past Supabase's 1000-row default).
+    const [profiles, deactivatedAll, allSubs] = await Promise.all([
+      fetchAllRows<{ id: string; role: string | null }>((from, to) =>
         admin
           .from('profiles')
-          .select('id')
-          .ilike('role', 'student')
+          .select('id, role')
           .order('id', { ascending: true })
           .range(from, to)
       ),
@@ -327,13 +341,20 @@ Deno.serve(async (req: Request) => {
       ),
     ]);
 
-    const activeStudentIds = new Set<string>(students.map((s) => s.id));
+    const roleById = new Map<string, string>(
+      profiles.map((p) => [p.id, (p.role ?? '').trim().toLowerCase()])
+    );
+    const activeRecipientIds = new Set<string>(
+      profiles
+        .filter((p) => RECIPIENT_ROLES.has(roleById.get(p.id) ?? ''))
+        .map((p) => p.id)
+    );
     for (const d of deactivatedAll) {
-      activeStudentIds.delete(d.user_id);
+      activeRecipientIds.delete(d.user_id);
     }
 
-    // Send to EVERY subscribed device of every active student (multiple devices per student supported)
-    const targets = allSubs.filter((s) => activeStudentIds.has(s.user_id));
+    // Send to EVERY subscribed device of every active recipient (multiple devices per user supported)
+    const targets = allSubs.filter((s) => activeRecipientIds.has(s.user_id));
 
     const payload = JSON.stringify({
       title,
@@ -391,7 +412,12 @@ Deno.serve(async (req: Request) => {
         failed,
         removedStale,
         totalDevicesTargeted: targets.length,
-        uniqueStudentsTargeted: new Set(targets.map((t) => t.user_id)).size,
+        uniqueUsersTargeted: new Set(targets.map((t) => t.user_id)).size,
+        uniqueStudentsTargeted: new Set(
+          targets
+            .filter((t) => roleById.get(t.user_id) === 'student')
+            .map((t) => t.user_id)
+        ).size,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

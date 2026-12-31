@@ -1,4 +1,5 @@
 export type TripDirection = 'to_college' | 'to_hostel';
+export type RouteEndpointKind = 'college' | 'hostel';
 
 export interface RouteEndpoint {
   lat: number;
@@ -117,9 +118,47 @@ export function isLocationDelayed(
   return nowMs - parsed > thresholdMs;
 }
 
+export function getDirectionFromEndpoints(
+  source: RouteEndpointKind | null | undefined,
+  destination: RouteEndpointKind | null | undefined
+): TripDirection | null {
+  if (!source || !destination || source === destination) return null;
+  if (source === 'college' && destination === 'hostel') return 'to_hostel';
+  if (source === 'hostel' && destination === 'college') return 'to_college';
+  return null;
+}
+
+export function getDirectionEndpoints(
+  direction: TripDirection | null | undefined
+): { source: RouteEndpointKind; destination: RouteEndpointKind } | null {
+  if (direction === 'to_hostel') {
+    return { source: 'college', destination: 'hostel' };
+  }
+  if (direction === 'to_college') {
+    return { source: 'hostel', destination: 'college' };
+  }
+  return null;
+}
+
+export function getDirectionPathLabel(direction: TripDirection | null | undefined): string {
+  if (direction === 'to_hostel') return 'College → Hostel';
+  if (direction === 'to_college') return 'Hostel → College';
+  return 'Route path';
+}
+
+export function getDepartureAlertTitle(direction: TripDirection | null | undefined): string {
+  if (direction === 'to_hostel') {
+    return 'Bus has departed from College, heading to Hostel';
+  }
+  if (direction === 'to_college') {
+    return 'Bus has departed from Hostel, heading to College';
+  }
+  return 'Bus has departed';
+}
+
 export function getDirectionLabel(direction: TripDirection | null | undefined): string {
-  if (direction === 'to_college') return 'Heading to College';
-  if (direction === 'to_hostel') return 'Heading to Hostel';
+  if (direction === 'to_college') return 'Hostel → College';
+  if (direction === 'to_hostel') return 'College → Hostel';
   return 'In transit';
 }
 

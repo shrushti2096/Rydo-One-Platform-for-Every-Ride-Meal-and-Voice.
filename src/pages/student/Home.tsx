@@ -83,54 +83,81 @@ const SHORTCUTS: Array<{
   title: string;
   description: string;
   icon: typeof Bus;
+  cardClass: string;
+  tileClass: string;
+  arrowClass: string;
 }> = [
   {
     destination: 'live-bus',
     title: 'Live Bus',
     description: 'Track active campus routes and stops.',
     icon: MapPin,
+    cardClass: 'rydo-tint-teal',
+    tileClass: 'bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-indigo-700',
   },
   {
     destination: 'mess-menu',
     title: 'Mess Menu',
     description: 'Browse the full daily and weekly meal list.',
     icon: UtensilsCrossed,
+    cardClass: 'rydo-tint-amber',
+    tileClass: 'bg-gradient-to-br from-amber-500 to-amber-600 text-white shadow-sm',
+    arrowClass: 'group-hover:text-amber-700',
   },
   {
     destination: 'voting',
     title: 'Dish Voting',
     description: 'Vote for dishes in upcoming hostel menus.',
     icon: Vote,
+    cardClass: 'rydo-tint-iris',
+    tileClass: 'bg-gradient-to-br from-iris-500 to-iris-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-iris-700',
   },
   {
     destination: 'raise-complaint',
     title: 'Raise Complaint',
     description: 'Report room, water, power, or hostel issues.',
     icon: MessageSquareWarning,
+    cardClass: 'rydo-tint-rose',
+    tileClass: 'bg-gradient-to-br from-rose-500 to-rose-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-rose-700',
   },
   {
     destination: 'track-complaint',
     title: 'Track Complaint',
     description: 'Follow status updates on raised tickets.',
     icon: Search,
+    cardClass: 'rydo-tint-blue',
+    tileClass: 'bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-blue-700',
   },
   {
     destination: 'feedback',
     title: 'Mess Feedback',
     description: 'Rate meals and share suggestions with staff.',
     icon: ClipboardList,
+    cardClass: 'rydo-tint-mint',
+    tileClass: 'bg-gradient-to-br from-emerald-500 to-emerald-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-emerald-700',
   },
   {
     destination: 'complaint-board',
     title: 'Complaint Board',
     description: 'Read approved public issues and staff replies.',
     icon: MessageSquare,
+    cardClass: 'rydo-tint-coral',
+    tileClass: 'bg-gradient-to-br from-coral-600 to-coral-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-coral-700',
   },
   {
     destination: 'profile',
     title: 'My Profile',
     description: 'Edit your details, password, and session.',
     icon: UserCircle,
+    cardClass: 'rydo-tint-sky',
+    tileClass: 'bg-gradient-to-br from-sky-600 to-sky-700 text-white shadow-sm',
+    arrowClass: 'group-hover:text-sky-700',
   },
 ];
 
@@ -329,17 +356,17 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
 
   return (
     <div className="space-y-8">
-      {/* Header */}
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
+      {/* Atmospheric Header */}
+      <header className="rydo-hero-surface flex flex-col gap-4 rounded-2xl p-6 sm:flex-row sm:items-end sm:justify-between sm:p-7">
         <div>
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-indigo-700/85">
             {formatToday()}
-            <span className="mx-1.5" aria-hidden="true">
+            <span className="mx-1.5 text-slate-400" aria-hidden="true">
               ·
             </span>
             Student Portal
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+          <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             {user ? `Welcome back, ${user.fullName}` : 'Student Home'}
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -352,7 +379,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
           type="button"
           onClick={() => void loadDashboardData()}
           disabled={isRefreshing}
-          className="inline-flex min-h-[40px] items-center justify-center gap-2 self-start rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 sm:self-auto"
+          className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 self-start rounded-xl border border-slate-200/90 bg-white/90 px-4 py-2 text-sm font-medium text-slate-800 shadow-xs transition-all hover:border-slate-300 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 sm:self-auto"
         >
           <RefreshCw
             className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
@@ -367,13 +394,13 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
         {/* Today's Menu */}
         <section
           aria-labelledby="todays-menu-heading"
-          className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7"
+          className="rydo-tint-amber rounded-2xl p-6 shadow-sm lg:col-span-7"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2
                 id="todays-menu-heading"
-                className="text-lg font-semibold text-slate-900"
+                className="text-lg font-bold text-slate-900"
               >
                 Today&apos;s Menu
               </h2>
@@ -384,7 +411,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
             <button
               type="button"
               onClick={() => handleShortcutClick('mess-menu')}
-              className="inline-flex items-center gap-1 text-sm font-medium text-indigo-700 transition-colors hover:text-indigo-800 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 text-sm font-semibold text-amber-700 transition-colors hover:text-amber-800 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 whitespace-nowrap shrink-0"
             >
               <span>Full menu</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -395,7 +422,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
           <div
             role="tablist"
             aria-label="Filter menu by meal"
-            className="mt-5 flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1"
+            className="mt-5 flex items-center gap-1 overflow-x-auto rounded-xl border border-amber-200/70 bg-white/75 p-1"
           >
             {(['all', ...MEAL_ORDER] as const).map((meal) => {
               const active = selectedMeal === meal;
@@ -407,10 +434,10 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSelectedMeal(meal)}
-                  className={`min-h-[36px] flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 ${
+                  className={`min-h-[36px] flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-gradient-to-r from-amber-500 to-coral-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-amber-800'
                   }`}
                 >
                   {label}
@@ -425,7 +452,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
                 {[0, 1, 2, 3].map((idx) => (
                   <div
                     key={idx}
-                    className="h-11 animate-pulse rounded-md bg-slate-100"
+                    className="rydo-skeleton h-11 rounded-xl"
                   />
                 ))}
               </div>
@@ -512,7 +539,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
         {/* Bus Status */}
         <section
           aria-labelledby="bus-status-heading"
-          className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5"
+          className="rydo-tint-mint rounded-2xl p-6 shadow-sm lg:col-span-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -542,7 +569,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
                 {[0, 1, 2].map((idx) => (
                   <div
                     key={idx}
-                    className="h-14 animate-pulse rounded-md bg-slate-100"
+                    className="rydo-skeleton h-14 rounded-xl"
                   />
                 ))}
               </div>
@@ -612,7 +639,7 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
             <button
               type="button"
               onClick={() => handleShortcutClick('live-bus')}
-              className="mt-5 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="rydo-btn-primary mt-5 flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
             >
               <MapPin className="h-4 w-4" aria-hidden="true" />
               <span>Track Live Bus</span>
@@ -639,21 +666,24 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {SHORTCUTS.map((item) => {
+          {SHORTCUTS.map((item, index) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.destination}
                 type="button"
                 onClick={() => handleShortcutClick(item.destination)}
-                className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                style={{ animationDelay: `${Math.min(index * 40, 280)}ms` }}
+                className={`${item.cardClass} rydo-card-hover rydo-card-rise group flex cursor-pointer flex-col justify-between rounded-2xl p-5 text-left shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600`}
               >
                 <div className="flex w-full items-start justify-between gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-800 transition-colors group-hover:bg-indigo-50 group-hover:text-indigo-700">
+                  <div
+                    className={`flex h-11 w-11 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-105 ${item.tileClass}`}
+                  >
                     <Icon className="h-5 w-5" aria-hidden="true" />
                   </div>
                   <ArrowRight
-                    className="h-4 w-4 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-700"
+                    className={`h-4 w-4 text-slate-400 transition-all duration-200 group-hover:translate-x-1 ${item.arrowClass}`}
                     aria-hidden="true"
                   />
                 </div>

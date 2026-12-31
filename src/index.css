@@ -1,1 +1,397 @@
 @import "tailwindcss";
+
+/*
+ * Rydo Design System — "Aurora Campus"
+ * Soft, joyful, professional multi-color palette:
+ *   - Dominant Canvas: airy mist with soft teal, lavender, peach & mint aurora washes
+ *   - Primary Brand: Vibrant Ocean Teal (#0b7e94)
+ *   - Secondary Transit: Royal Periwinkle Cobalt (#3b68d6)
+ *   - Live / Positive: Fresh Mint Emerald (#169b72)
+ *   - Warm Attention: Marigold Amber (#d98218)
+ *   - Coral Alert: Soft Coral Rose (#e04765)
+ *   - Editorial Accent: Soft Violet Iris (#7c52d6)
+ *   - Sky Accent: Clear Sky Blue (#0ea5e9)
+ */
+@theme {
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Crisp Navy-Mist Neutrals */
+  --color-slate-50: #f6f8fc;
+  --color-slate-100: #edf1f8;
+  --color-slate-200: #dce4f0;
+  --color-slate-300: #c3cfe2;
+  --color-slate-400: #8fa0b8;
+  --color-slate-500: #5a6d87;
+  --color-slate-600: #41536b;
+  --color-slate-700: #2b3c52;
+  --color-slate-800: #1b2b42;
+  --color-slate-900: #122138;
+  --color-slate-950: #0a1526;
+
+  /* Primary Brand: Vibrant Ocean Teal (mapped to indigo utilities) */
+  --color-indigo-50: #e6f6fa;
+  --color-indigo-100: #c5ecf5;
+  --color-indigo-200: #91d9ea;
+  --color-indigo-300: #53c0d9;
+  --color-indigo-400: #22a0bc;
+  --color-indigo-500: #0f8ba5;
+  --color-indigo-600: #0b7e94;
+  --color-indigo-700: #09687c;
+  --color-indigo-800: #085465;
+  --color-indigo-900: #084352;
+  --color-indigo-950: #052a34;
+
+  /* Secondary Transit: Vibrant Cobalt-Blue */
+  --color-blue-50: #ebf2ff;
+  --color-blue-100: #d5e4ff;
+  --color-blue-200: #aecaff;
+  --color-blue-500: #4a7bef;
+  --color-blue-600: #3b68d6;
+  --color-blue-700: #2d53b5;
+  --color-blue-800: #244392;
+
+  /* Live / Positive: Fresh Mint Emerald */
+  --color-emerald-50: #e6f9f2;
+  --color-emerald-100: #c2f0df;
+  --color-emerald-200: #8ce1c3;
+  --color-emerald-300: #52cb9f;
+  --color-emerald-400: #2ab484;
+  --color-emerald-500: #1ca376;
+  --color-emerald-600: #169b72;
+  --color-emerald-700: #107e5d;
+  --color-emerald-800: #0e634a;
+  --color-emerald-900: #0b4f3b;
+  --color-emerald-950: #062e23;
+
+  /* Warm Attention: Marigold Amber */
+  --color-amber-50: #fff7e6;
+  --color-amber-100: #feebc2;
+  --color-amber-200: #fcd789;
+  --color-amber-300: #f8bc4a;
+  --color-amber-500: #eba021;
+  --color-amber-600: #d98218;
+  --color-amber-700: #b56412;
+  --color-amber-800: #8f4d11;
+  --color-amber-900: #733e10;
+  --color-amber-950: #452306;
+
+  /* Coral Alert: Soft Coral Rose */
+  --color-rose-50: #fff0f3;
+  --color-rose-100: #ffd9e2;
+  --color-rose-200: #ffb3c4;
+  --color-rose-300: #ff829f;
+  --color-rose-400: #f45e80;
+  --color-rose-500: #e84b6d;
+  --color-rose-600: #e04765;
+  --color-rose-700: #be2f4e;
+  --color-rose-800: #992540;
+  --color-rose-900: #7a2035;
+  --color-rose-950: #470d1b;
+
+  /* Editorial Accent: Soft Violet Iris */
+  --color-iris-50: #f3eefe;
+  --color-iris-100: #e5dafd;
+  --color-iris-200: #ccb7fb;
+  --color-iris-500: #8d67e5;
+  --color-iris-600: #7c52d6;
+  --color-iris-700: #633cb8;
+  --color-iris-800: #4e2f94;
+
+  /* Sky Accent */
+  --color-sky-50: #edf8ff;
+  --color-sky-100: #d6efff;
+  --color-sky-200: #b2e2ff;
+  --color-sky-600: #0284c7;
+  --color-sky-700: #0369a1;
+
+  /* Peach / Coral Warm Accent */
+  --color-coral-50: #fff3ee;
+  --color-coral-100: #ffe1d3;
+  --color-coral-200: #ffc3a8;
+  --color-coral-600: #e85d38;
+  --color-coral-700: #c74725;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: #f6f8fc;
+    color: #122138;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f6f8fc;
+    color: #122138;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.985);
+  }
+
+  /* Gentle ambient elevation on primary white rounded panels across all pages */
+  main section,
+  main aside {
+    transition: box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Soft crisp scrollbar */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #c3cfe2;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #8fa0b8;
+  }
+}
+
+/* Vibrant yet soft multi-color aurora canvas */
+.rydo-canvas {
+  background-color: #f6f8fc;
+  background-image:
+    radial-gradient(64rem 38rem at 4% -4%, rgba(11, 126, 148, 0.16), transparent 60%),
+    radial-gradient(56rem 36rem at 96% 2%, rgba(124, 82, 214, 0.15), transparent 58%),
+    radial-gradient(52rem 34rem at 14% 92%, rgba(22, 155, 114, 0.14), transparent 60%),
+    radial-gradient(48rem 32rem at 88% 86%, rgba(232, 93, 56, 0.11), transparent 58%),
+    radial-gradient(44rem 30rem at 52% 40%, rgba(59, 104, 214, 0.08), transparent 62%);
+  background-attachment: fixed;
+}
+
+/* Subtle multi-color ribbon bar along the top edge */
+.rydo-top-ribbon {
+  background: linear-gradient(
+    90deg,
+    #0b7e94 0%,
+    #3b68d6 25%,
+    #7c52d6 50%,
+    #e04765 75%,
+    #d98218 90%,
+    #169b72 100%
+  );
+}
+
+/* Elevated soft panel surface */
+.rydo-card {
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(208, 220, 238, 0.85);
+  box-shadow:
+    0 1px 2px rgba(18, 33, 56, 0.03),
+    0 12px 30px -18px rgba(45, 83, 181, 0.16);
+}
+
+.rydo-card-hover:hover {
+  border-color: #a9c1e0;
+  box-shadow:
+    0 4px 10px rgba(18, 33, 56, 0.05),
+    0 18px 34px -18px rgba(124, 82, 214, 0.22);
+  transform: translateY(-2px);
+}
+
+/* Pastel-tinted colorful card surfaces */
+.rydo-tint-teal {
+  background: linear-gradient(145deg, rgba(230, 246, 250, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(145, 217, 234, 0.8);
+}
+
+.rydo-tint-mint {
+  background: linear-gradient(145deg, rgba(230, 249, 242, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(140, 225, 195, 0.8);
+}
+
+.rydo-tint-amber {
+  background: linear-gradient(145deg, rgba(255, 247, 230, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(252, 215, 137, 0.85);
+}
+
+.rydo-tint-rose {
+  background: linear-gradient(145deg, rgba(255, 240, 243, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(255, 179, 196, 0.85);
+}
+
+.rydo-tint-iris {
+  background: linear-gradient(145deg, rgba(243, 238, 254, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(204, 183, 251, 0.85);
+}
+
+.rydo-tint-blue {
+  background: linear-gradient(145deg, rgba(235, 242, 255, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(174, 202, 255, 0.85);
+}
+
+.rydo-tint-coral {
+  background: linear-gradient(145deg, rgba(255, 243, 238, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(255, 195, 168, 0.85);
+}
+
+.rydo-tint-sky {
+  background: linear-gradient(145deg, rgba(237, 248, 255, 0.96) 0%, rgba(255, 255, 255, 0.96) 75%);
+  border: 1px solid rgba(178, 226, 255, 0.85);
+}
+
+/* Vibrant multi-tone atmospheric hero header panel */
+.rydo-hero-surface {
+  background: linear-gradient(
+    125deg,
+    rgba(230, 246, 250, 0.95) 0%,
+    rgba(235, 242, 255, 0.92) 34%,
+    rgba(243, 238, 254, 0.9) 68%,
+    rgba(255, 243, 238, 0.88) 100%
+  );
+  border: 1px solid rgba(186, 207, 238, 0.8);
+  box-shadow:
+    0 1px 2px rgba(18, 33, 56, 0.03),
+    0 16px 36px -22px rgba(124, 82, 214, 0.24);
+}
+
+/* Primary Ocean-to-Cobalt action button */
+.rydo-btn-primary {
+  background: linear-gradient(135deg, #0b7e94 0%, #3b68d6 58%, #7c52d6 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 20px -8px rgba(59, 104, 214, 0.52);
+}
+
+.rydo-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #09687c 0%, #2d53b5 58%, #633cb8 100%);
+  box-shadow: 0 12px 24px -10px rgba(124, 82, 214, 0.58);
+  transform: translateY(-1px);
+}
+
+/* Smooth animated rainbow nav link underline */
+.rydo-nav-link {
+  position: relative;
+  padding-block: 0.25rem;
+}
+
+.rydo-nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2.5px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #0b7e94, #3b68d6, #7c52d6, #e04765);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.rydo-nav-link:hover::after,
+.rydo-nav-link[data-active="true"]::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+/* Compositor-only soft entrance animations */
+@keyframes rydo-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rydo-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rydo-float-soft {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes rydo-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.rydo-page-enter {
+  animation: rydo-page-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rydo-card-rise {
+  animation: rydo-page-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rydo-banner-enter {
+  animation: rydo-banner-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rydo-float-soft {
+  animation: rydo-float-soft 5.5s ease-in-out infinite;
+}
+
+.rydo-skeleton {
+  background: linear-gradient(90deg, #eaf0f5 25%, #f6f9fc 50%, #eaf0f5 75%);
+  background-size: 200% 100%;
+  animation: rydo-shimmer 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .rydo-page-enter,
+  .rydo-card-rise,
+  .rydo-banner-enter,
+  .rydo-float-soft,
+  .rydo-skeleton {
+    animation: none !important;
+  }
+  button:not(:disabled),
+  a[href],
+  .rydo-card,
+  .rydo-nav-link::after {
+    transition: none !important;
+  }
+  button:not(:disabled):active,
+  .rydo-card-hover:hover,
+  .rydo-btn-primary:hover:not(:disabled) {
+    transform: none !important;
+  }
+}

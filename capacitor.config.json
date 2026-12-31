@@ -6,7 +6,8 @@
     "androidScheme": "https"
   },
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "backgroundColor": "#f6f8fc"
   },
   "plugins": {
     "BackgroundGeolocation": {

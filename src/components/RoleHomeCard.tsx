@@ -48,7 +48,7 @@ export function RoleHomeCard({
 
   return (
     <section className="mx-auto max-w-2xl space-y-6">
-      <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+      <div className="rydo-card rounded-2xl p-6 sm:p-8">
         <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
@@ -99,7 +99,7 @@ export function RoleHomeCard({
             <button
               type="button"
               onClick={onOpenProfile}
-              className="inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="rydo-btn-primary inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
             >
               <User className="h-4 w-4" aria-hidden="true" />
               <span>My Profile</span>

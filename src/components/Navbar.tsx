@@ -98,6 +98,7 @@ export function Navbar({
             : []),
           ...(userRole === 'coordinator'
             ? [
+                { target: 'live-bus' as const, label: 'Live Bus' },
                 {
                   target: 'coordinator-complaints' as const,
                   label: 'Bus Complaints',
@@ -110,6 +111,7 @@ export function Navbar({
             : []),
           ...(userRole === 'warden'
             ? [
+                { target: 'live-bus' as const, label: 'Live Bus' },
                 { target: 'warden-complaints' as const, label: 'Complaints' },
                 { target: 'warden-feedback' as const, label: 'Feedback' },
               ]
@@ -147,20 +149,26 @@ export function Navbar({
   }
 
   return (
-    <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6 lg:gap-8">
+    <header className="sticky top-0 z-30 border-b border-blue-200/60 bg-white/85 backdrop-blur-md">
+      <div aria-hidden="true" className="rydo-top-ribbon h-[3px] w-full" />
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 md:h-16 lg:gap-8">
         <a
           href={isSignedIn && userRole ? ROLE_HOME_PATHS[userRole] : '/'}
           onClick={(event) => handleLinkClick(event, isSignedIn ? 'home' : 'login')}
-          className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          className="flex items-center gap-2.5 text-base font-bold tracking-tight whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
         >
           <img
             src="/icon.png"
             alt="Rydo"
-            className="h-7 w-7 rounded-md object-cover"
+            className="h-8 w-8 rounded-xl object-cover shadow-sm ring-2 ring-iris-200/70"
             referrerPolicy="no-referrer"
           />
-          <span>Rydo</span>
+          <span
+            className="bg-gradient-to-r from-[#0b7e94] via-[#3b68d6] to-[#7c52d6] bg-clip-text text-transparent"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            Rydo
+          </span>
         </a>
 
         {navLinks.length > 0 && (
@@ -174,11 +182,12 @@ export function Navbar({
                 <a
                   key={link.target}
                   href={getNavHref(link.target, userRole)}
+                  data-active={active ? 'true' : 'false'}
                   onClick={(event) => handleLinkClick(event, link.target)}
-                  className={`transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                  className={`rydo-nav-link transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
                     active
-                      ? 'text-indigo-700 underline underline-offset-8'
-                      : 'text-slate-600 hover:text-slate-900 hover:underline hover:underline-offset-8'
+                      ? 'font-semibold text-blue-700'
+                      : 'text-slate-600 hover:text-iris-700'
                   }`}
                 >
                   {link.label}
@@ -196,7 +205,7 @@ export function Navbar({
                 setMobileMenuOpen(false);
                 onSignOut?.();
               }}
-              className="hidden min-h-[38px] cursor-pointer rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 md:inline-flex md:items-center"
+              className="hidden min-h-[38px] cursor-pointer rounded-xl border border-rose-200/80 bg-rose-50/70 px-4 py-2 text-xs font-semibold text-rose-700 shadow-xs transition-all hover:border-rose-300 hover:bg-rose-100 hover:text-rose-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 whitespace-nowrap shrink-0 md:inline-flex md:items-center"
             >
               Log out
             </button>
@@ -204,7 +213,7 @@ export function Navbar({
             <button
               type="button"
               onClick={() => onNavigate?.('login')}
-              className="min-h-[38px] cursor-pointer rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="rydo-btn-primary min-h-[38px] cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
             >
               Sign in
             </button>
@@ -217,7 +226,7 @@ export function Navbar({
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-menu"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
-              className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 md:hidden"
+              className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-blue-200 bg-blue-50/70 text-blue-800 transition-colors hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 md:hidden"
             >
               {mobileMenuOpen ? (
                 <X className="h-5 w-5" aria-hidden="true" />
@@ -233,7 +242,7 @@ export function Navbar({
         <nav
           id="mobile-nav-menu"
           aria-label="Mobile navigation"
-          className="border-t border-slate-200 bg-white px-6 py-4 md:hidden"
+          className="rydo-banner-enter border-t border-blue-100 bg-gradient-to-b from-white via-indigo-50/40 to-iris-50/40 px-4 py-4 shadow-lg backdrop-blur-md md:hidden"
         >
           <div className="flex flex-col space-y-1">
             {navLinks.map((link) => {
@@ -243,24 +252,24 @@ export function Navbar({
                   key={link.target}
                   href={getNavHref(link.target, userRole)}
                   onClick={(event) => handleLinkClick(event, link.target)}
-                  className={`rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                  className={`rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
                     active
-                      ? 'bg-indigo-50 text-indigo-700'
-                      : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                      ? 'bg-gradient-to-r from-indigo-100/90 via-blue-100/80 to-iris-100/80 font-semibold text-blue-800'
+                      : 'text-slate-700 hover:bg-white/80 hover:text-indigo-800'
                   }`}
                 >
                   {link.label}
                 </a>
               );
             })}
-            <div className="border-t border-slate-200 pt-3 mt-2">
+            <div className="mt-2 border-t border-slate-200 pt-3">
               <button
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
                   onSignOut?.();
                 }}
-                className="flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                className="flex min-h-[42px] w-full cursor-pointer items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
                 Log out
               </button>

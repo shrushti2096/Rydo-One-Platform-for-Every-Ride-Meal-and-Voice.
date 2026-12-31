@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   AlertCircle,
+  ArrowRight,
+  Bell,
   Check,
   CheckCircle2,
   Compass,
@@ -25,14 +27,19 @@ import {
   DEFAULT_HOSTEL_ADDRESS,
   ETA_CLIENT_REFRESH_MS,
   GPS_UPDATE_INTERVAL_MS,
+  getDepartureAlertTitle,
   getDirectionDestinationShort,
+  getDirectionFromEndpoints,
   getDirectionLabel,
+  getDirectionPathLabel,
   haversineMeters,
   isValidLatLng,
   isWithinArrivalRadius,
+  type RouteEndpointKind,
   type TripDirection,
 } from '../../lib/busEta';
 import {
+  BUS_BOARDING_CHANGED_EVENT,
   BUS_LOCATION_EVENT,
   BUS_TRIP_STOPPED_EVENT,
   getBusChannelName,
@@ -209,6 +216,12 @@ export default function DriverTrip({
   );
   const [startingDirection, setStartingDirection] = useState<TripDirection | null>(null);
   const startingTrip = startingDirection !== null;
+  const [selectedSource, setSelectedSource] = useState<RouteEndpointKind | null>(null);
+  const [selectedDestination, setSelectedDestination] = useState<RouteEndpointKind | null>(null);
+  const [alertDispatchNotice, setAlertDispatchNotice] = useState<string | null>(null);
+  const [totalStudentsComing, setTotalStudentsComing] = useState<number>(0);
+  const [loadingComingCount, setLoadingComingCount] = useState<boolean>(false);
+  const [comingCountSupported, setComingCountSupported] = useState<boolean>(true);
   const [tripsTableMissing, setTripsTableMissing] = useState(false);
   const [driverColMissing, setDriverColMissing] = useState(false);
   const [sharingStatus, setSharingStatus] = useState<SharingStatus>(
@@ -251,6 +264,62 @@ export default function DriverTrip({
   ).trim();
 
   const isAdmin = (user?.role ?? '').toLowerCase() === 'admin';
+  const plannedDirection = useMemo(
+    () => getDirectionFromEndpoints(selectedSource, selectedDestination),
+    [selectedSource, selectedDestination]
+  );
+
+  const fetchComingCount = useCallback(
+    async (routeCode: string, tripId: string | null) => {
+      if (!isSupabaseConfigured || !routeCode || !tripId) {
+        setTotalStudentsComing(0);
+        return;
+      }
+      setLoadingComingCount(true);
+      try {
+        const { data, error: rpcErr } = await supabase.rpc('get_bus_stop_counts', {
+          p_route_code: routeCode,
+          p_trip_id: tripId,
+          p_since: null,
+        });
+        if (rpcErr) {
+          if (
+            rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883' ||
+            /get_bus_stop_counts/i.test(rpcErr.message ?? '')
+          ) {
+            setComingCountSupported(false);
+          }
+          return;
+        }
+        setComingCountSupported(true);
+        const rows = (data ?? []) as Array<{ waiting_count?: number | string | null }>;
+        const total = rows.reduce(
+          (sum, row) => sum + (Number(row.waiting_count ?? 0) || 0),
+          0
+        );
+        setTotalStudentsComing(total);
+      } catch {
+        // Keep last count on transient network error.
+      } finally {
+        setLoadingComingCount(false);
+      }
+    },
+    []
+  );
+
+  // Keep the driver's live "Students coming" count synced during an active trip.
+  useEffect(() => {
+    if (!tripActive || !activeRouteCode || !activeTripId) {
+      setTotalStudentsComing(0);
+      return;
+    }
+    void fetchComingCount(activeRouteCode, activeTripId);
+    const timer = window.setInterval(() => {
+      void fetchComingCount(activeRouteCode, activeTripId);
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [tripActive, activeRouteCode, activeTripId, fetchComingCount]);
 
   const loadRoutesAndStops = useCallback(async () => {
     setRouteError(null);
@@ -636,9 +705,13 @@ export default function DriverTrip({
 
     if (isSupabaseConfigured) {
       setRealtimeStatus('connecting');
-      const channel = supabase.channel(getBusChannelName(activeRouteCode), {
-        config: { broadcast: { self: false } },
-      });
+      const channel = supabase
+        .channel(getBusChannelName(activeRouteCode), {
+          config: { broadcast: { self: false } },
+        })
+        .on('broadcast', { event: BUS_BOARDING_CHANGED_EVENT }, () => {
+          void fetchComingCount(activeRouteCode, activeTripId);
+        });
       channelRef.current = channel;
       channel.subscribe((status) => {
         if (cancelled) return;
@@ -713,10 +786,12 @@ export default function DriverTrip({
   }, [
     tripActive,
     activeRouteCode,
+    activeTripId,
     gpsRetryToken,
     pushPosition,
     requestWakeLock,
     releaseWakeLock,
+    fetchComingCount,
   ]);
 
   async function handleStartTrip(direction: TripDirection) {
@@ -733,11 +808,13 @@ export default function DriverTrip({
     }
 
     setStartingDirection(direction);
+    setAlertDispatchNotice(null);
     setUpdatesSent(0);
     setDbSavedAt(null);
     setDbSyncError(null);
     setGpsError(null);
     setRouteLine([]);
+    setTotalStudentsComing(0);
     setTripsTableMissing(false);
     dbLocationTableMissingRef.current = false;
     setDbLocationTableMissing(false);
@@ -813,16 +890,60 @@ export default function DriverTrip({
     setFollowLocation(true);
     saveStoredTrip({ routeCode: activeRouteCode, tripId, startedAt, direction });
 
-    // Notify all active subscribed students (in-app Realtime trigger also fires in DB).
+    // Notify all active students, bus coordinators & wardens (DB trigger emits in-app Realtime alert).
+    const departureTitle = getDepartureAlertTitle(direction);
     if (tripId && isSupabaseConfigured) {
+      void fetchComingCount(activeRouteCode, tripId);
       supabase.functions
         .invoke('send-trip-push', { body: { tripId } })
+        .then(({ data, error: invokeErr }) => {
+          if (invokeErr) {
+            setAlertDispatchNotice(
+              `In-app alert sent to Students, Bus Coordinator & Warden: "${departureTitle}". (Push alert could not be sent right now.)`
+            );
+            return;
+          }
+          if (data?.pushSkipped) {
+            setAlertDispatchNotice(
+              `In-app alert sent to Students, Bus Coordinator & Warden: "${departureTitle}".`
+            );
+          } else {
+            const devices = Number(data?.totalDevicesTargeted ?? 0);
+            const sentCount = Number(data?.sent ?? 0);
+            setAlertDispatchNotice(
+              devices > 0
+                ? `Alert sent to Students, Bus Coordinator & Warden (${sentCount}/${devices} subscribed device${devices === 1 ? '' : 's'} notified): "${departureTitle}".`
+                : `Live alert sent to Students, Bus Coordinator & Warden: "${departureTitle}".`
+            );
+          }
+        })
         .catch(() => {
-          // Non-blocking: DB trigger already emitted in-app Realtime notification.
+          setAlertDispatchNotice(
+            `In-app alert sent to Students, Bus Coordinator & Warden: "${departureTitle}".`
+          );
         });
+    } else {
+      setAlertDispatchNotice(
+        `Live GPS started for ${getDirectionPathLabel(direction)}.`
+      );
     }
 
     setStartingDirection(null);
+  }
+
+  function handleSelectSource(source: RouteEndpointKind) {
+    setSelectedSource(source);
+    // Auto-select opposite destination so drivers never get stuck on an invalid path.
+    setSelectedDestination(source === 'college' ? 'hostel' : 'college');
+    setGpsError(null);
+  }
+
+  function handleSelectDestination(destination: RouteEndpointKind) {
+    setSelectedDestination(destination);
+    if (selectedSource === destination) {
+      setSelectedSource(destination === 'college' ? 'hostel' : 'college');
+    }
+    setGpsError(null);
   }
 
   async function handleStopTrip() {
@@ -890,6 +1011,8 @@ export default function DriverTrip({
     setTripStartedAt(null);
     setSharingStatus('idle');
     setGpsError(null);
+    setAlertDispatchNotice(null);
+    setTotalStudentsComing(0);
     setCurrentLocation(null);
     setRouteLine([]);
     setAccuracyMeters(null);
@@ -939,9 +1062,11 @@ export default function DriverTrip({
       case 'sharing':
         return {
           label: 'Sharing live location',
-          description: 'Students watching this route see your bus move in real time.',
+          description:
+            'Students, Bus Coordinator & Warden watching this route see your live bus location.',
           dotClass: 'bg-emerald-500 animate-pulse',
-          cardClass: 'border-emerald-200 bg-emerald-50 text-emerald-950',
+          cardClass:
+            'border-emerald-200/90 bg-gradient-to-br from-emerald-50/90 via-white to-indigo-50/40 text-emerald-950 shadow-sm',
           labelClass: 'text-emerald-800',
         };
       case 'acquiring':
@@ -949,7 +1074,8 @@ export default function DriverTrip({
           label: 'Starting GPS...',
           description: 'Waiting for your device to lock onto a GPS signal.',
           dotClass: 'bg-amber-500 animate-pulse',
-          cardClass: 'border-amber-200 bg-amber-50 text-amber-950',
+          cardClass:
+            'border-amber-200/90 bg-gradient-to-br from-amber-50/85 via-white to-amber-50/30 text-amber-950 shadow-sm',
           labelClass: 'text-amber-800',
         };
       case 'error':
@@ -957,29 +1083,31 @@ export default function DriverTrip({
           label: 'Location sharing paused',
           description: 'Could not read your device location.',
           dotClass: 'bg-rose-500',
-          cardClass: 'border-rose-200 bg-rose-50 text-rose-950',
+          cardClass:
+            'border-rose-200/90 bg-gradient-to-br from-rose-50/90 via-white to-rose-50/30 text-rose-950 shadow-sm',
           labelClass: 'text-rose-800',
         };
       case 'idle':
       default:
         return {
           label: 'Not sharing',
-          description: 'Start a trip to share your live GPS location with students.',
-          dotClass: 'bg-slate-400',
-          cardClass: 'border-slate-200 bg-white text-slate-900',
-          labelClass: 'text-slate-700',
+          description:
+            'Select Source and Destination below to go live and notify Students, Bus Coordinator & Warden.',
+          dotClass: 'bg-indigo-400',
+          cardClass: 'rydo-tint-iris text-slate-900',
+          labelClass: 'text-iris-800',
         };
     }
   }, [sharingStatus]);
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <header className="rydo-hero-surface flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-end sm:justify-between sm:p-6">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
-            Driver
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-indigo-700">
+            Driver Portal
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Trip Control
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -993,7 +1121,7 @@ export default function DriverTrip({
             type="button"
             onClick={() => void loadRoutesAndStops()}
             disabled={loadingRoutes}
-            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-white/90 px-3.5 py-2 text-sm font-semibold text-indigo-800 shadow-xs transition-all hover:border-indigo-300 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <RefreshCw
               className={`h-4 w-4 ${loadingRoutes ? 'animate-spin' : ''}`}
@@ -1006,7 +1134,7 @@ export default function DriverTrip({
             <button
               type="button"
               onClick={onOpenStudentCount}
-              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="rydo-btn-primary inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
             >
               <Users className="h-4 w-4" aria-hidden="true" />
               <span>Student Count</span>
@@ -1017,7 +1145,7 @@ export default function DriverTrip({
             <button
               type="button"
               onClick={onOpenProfile}
-              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-iris-200 bg-white/90 px-3.5 py-2 text-sm font-semibold text-iris-800 shadow-xs transition-all hover:border-iris-200 hover:bg-iris-50/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-600 whitespace-nowrap shrink-0"
             >
               <User className="h-4 w-4" aria-hidden="true" />
               <span>My Profile</span>
@@ -1029,7 +1157,7 @@ export default function DriverTrip({
       {routeError && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          className="rydo-banner-enter flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-xs"
         >
           <AlertCircle
             className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
@@ -1040,12 +1168,12 @@ export default function DriverTrip({
       )}
 
       {busTablesMissing && (
-        <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-sm text-slate-700 sm:flex-row sm:items-center sm:justify-between">
+        <div className="rydo-tint-amber rydo-banner-enter flex flex-col gap-3 rounded-2xl px-4 py-3.5 text-sm text-amber-950 shadow-xs sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <p className="font-medium text-slate-900">
+            <p className="font-semibold text-amber-950">
               Live streaming works now; database route tables are not created yet
             </p>
-            <p className="mt-0.5 text-xs text-slate-600">
+            <p className="mt-0.5 text-xs text-amber-900">
               Students can still track your live route code via Realtime right
               away. To save routes, stops, and last-known coordinates in
               Supabase, run the setup SQL in your SQL Editor.
@@ -1054,7 +1182,7 @@ export default function DriverTrip({
           <button
             type="button"
             onClick={() => void handleCopySql()}
-            className="inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 self-start rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 sm:self-auto"
+            className="inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 self-start rounded-xl border border-amber-300 bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-amber-900 shadow-xs transition-colors hover:bg-white whitespace-nowrap shrink-0 sm:self-auto"
           >
             {copiedSql ? (
               <>
@@ -1073,7 +1201,7 @@ export default function DriverTrip({
 
       <div className="grid items-start gap-6 lg:grid-cols-12">
         <section className="space-y-4 lg:col-span-5">
-          <div className={`rounded-xl border p-5 ${statusMeta.cardClass}`}>
+          <div className={`rydo-card-rise rounded-2xl border p-5 transition-all duration-300 ${statusMeta.cardClass}`}>
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <span
@@ -1093,13 +1221,13 @@ export default function DriverTrip({
             <p className="mt-1.5 text-xs opacity-80">{statusMeta.description}</p>
 
             {gpsError && (
-              <div className="mt-3 space-y-2.5 rounded-lg border border-rose-200 bg-white px-3.5 py-3 text-xs text-rose-800">
+              <div className="mt-3 space-y-2.5 rounded-xl border border-rose-200 bg-white/95 px-3.5 py-3 text-xs text-rose-800 shadow-xs">
                 <p>{gpsError}</p>
                 {tripActive && (
                   <button
                     type="button"
                     onClick={() => setGpsRetryToken((n) => n + 1)}
-                    className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-md bg-rose-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-800"
+                    className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg bg-gradient-to-r from-rose-500 to-rose-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:from-rose-600 hover:to-rose-800"
                   >
                     <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Retry GPS</span>
@@ -1110,10 +1238,10 @@ export default function DriverTrip({
 
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-current/10 pt-3 text-xs">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-medium ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold ${
                   isOnline
-                    ? 'border-emerald-200 bg-white text-emerald-800'
-                    : 'border-rose-200 bg-white text-rose-800'
+                    ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800'
+                    : 'border-rose-200 bg-rose-50/90 text-rose-800'
                 }`}
               >
                 {isOnline ? (
@@ -1124,12 +1252,12 @@ export default function DriverTrip({
                 <span>Internet: {isOnline ? 'Online' : 'Offline'}</span>
               </span>
               <span
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-medium ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold ${
                   sharingStatus === 'sharing'
-                    ? 'border-emerald-200 bg-white text-emerald-800'
+                    ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800'
                     : sharingStatus === 'error'
-                      ? 'border-rose-200 bg-white text-rose-800'
-                      : 'border-slate-200 bg-white text-slate-700'
+                      ? 'border-rose-200 bg-rose-50/90 text-rose-800'
+                      : 'border-indigo-200 bg-white/90 text-indigo-800'
                 }`}
               >
                 <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1151,7 +1279,7 @@ export default function DriverTrip({
             {suggestEndTrip && (
               <div
                 role="status"
-                className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-emerald-300 bg-white px-3.5 py-3 text-xs text-emerald-950"
+                className="rydo-banner-enter mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-emerald-300 bg-white/95 px-3.5 py-3 text-xs text-emerald-950 shadow-xs"
               >
                 <span className="flex items-start gap-2">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
@@ -1178,57 +1306,102 @@ export default function DriverTrip({
             )}
 
             {tripActive && (
-              <div className="mt-4 grid grid-cols-2 gap-3 border-t border-current/10 pt-4 text-xs">
-                <div>
-                  <p className="opacity-65">Direction</p>
-                  <p className="mt-0.5 font-semibold">
-                    {getDirectionLabel(tripDirection)}
-                  </p>
+              <div className="mt-4 space-y-3 border-t border-current/10 pt-4 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="opacity-65">Route path</p>
+                    <p className="mt-0.5 font-semibold">
+                      {getDirectionLabel(tripDirection)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="opacity-65">Students coming</p>
+                    <p className="mt-0.5 flex items-center gap-1.5 font-semibold tabular-nums">
+                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                      {loadingComingCount && totalStudentsComing === 0 ? (
+                        <span>Loading...</span>
+                      ) : !comingCountSupported ? (
+                        <span>Update SQL 017</span>
+                      ) : (
+                        <span>
+                          {totalStudentsComing}{' '}
+                          {totalStudentsComing === 1 ? 'student' : 'students'}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="opacity-65">Live stream</p>
+                    <p className="mt-0.5 flex items-center gap-1.5 font-semibold">
+                      <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {realtimeStatus === 'connected'
+                          ? 'Connected'
+                          : realtimeStatus === 'connecting'
+                            ? 'Connecting...'
+                            : 'Offline'}
+                      </span>
+                    </p>
+                  </div>
+                  <div>
+                    <p className="opacity-65">GPS accuracy / speed</p>
+                    <p className="mt-0.5 font-semibold tabular-nums">
+                      {accuracyMeters !== null ? `±${accuracyMeters} m` : '—'}
+                      {speedKmh !== null ? ` · ${speedKmh} km/h` : ''}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <p className="opacity-65">Live stream</p>
-                  <p className="mt-0.5 flex items-center gap-1.5 font-semibold">
-                    <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {realtimeStatus === 'connected'
-                        ? 'Connected'
-                        : realtimeStatus === 'connecting'
-                          ? 'Connecting...'
-                          : 'Offline'}
+
+                {onOpenStudentCount && (
+                  <button
+                    type="button"
+                    onClick={onOpenStudentCount}
+                    className="flex min-h-[38px] w-full cursor-pointer items-center justify-between rounded-xl border border-iris-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-iris-800 shadow-xs transition-colors hover:bg-iris-50"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Users className="h-3.5 w-3.5 text-iris-600" aria-hidden="true" />
+                      <span>View live per-stop student count</span>
                     </span>
-                  </p>
-                </div>
-                <div>
-                  <p className="opacity-65">Database sync (6s)</p>
-                  <p className="mt-0.5 font-semibold tabular-nums">
-                    {dbLocationTableMissing || busTablesMissing
-                      ? 'Realtime only'
-                      : dbSyncError
-                        ? 'Sync issue'
-                        : dbSavedAt
-                          ? `${updatesSent} saved`
-                          : 'Waiting...'}
-                  </p>
-                </div>
-                <div>
-                  <p className="opacity-65">GPS accuracy / speed</p>
-                  <p className="mt-0.5 font-semibold tabular-nums">
-                    {accuracyMeters !== null ? `±${accuracyMeters} m` : '—'}
-                    {speedKmh !== null ? ` · ${speedKmh} km/h` : ''}
-                  </p>
+                    <ArrowRight className="h-3.5 w-3.5 text-iris-600" aria-hidden="true" />
+                  </button>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-current/10 pt-2.5 text-[11px] opacity-80">
+                  <span>
+                    Database sync (6s):{' '}
+                    <strong className="font-semibold tabular-nums">
+                      {dbLocationTableMissing || busTablesMissing
+                        ? 'Realtime only'
+                        : dbSyncError
+                          ? 'Sync issue'
+                          : dbSavedAt
+                            ? `${updatesSent} saved`
+                            : 'Waiting...'}
+                    </strong>
+                  </span>
                 </div>
               </div>
             )}
 
+            {alertDispatchNotice && (
+              <div
+                role="status"
+                className="rydo-banner-enter mt-3 flex items-start gap-2 rounded-xl border border-indigo-200 bg-white/95 px-3.5 py-2.5 text-xs text-indigo-950 shadow-xs"
+              >
+                <Bell className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-700" aria-hidden="true" />
+                <span>{alertDispatchNotice}</span>
+              </div>
+            )}
+
             {dbSyncError && (
-              <p className="mt-3 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs text-amber-900">
+              <p className="mt-3 rounded-xl border border-amber-200 bg-white/95 px-3.5 py-2.5 text-xs text-amber-900">
                 Database write failed ({dbSyncError}). Live broadcast still sends
                 to students currently viewing this route.
               </p>
             )}
           </div>
 
-          <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+          <div className="rydo-tint-blue rydo-card-rise space-y-4 rounded-2xl p-5 shadow-xs" style={{ animationDelay: '70ms' }}>
             <div className="space-y-1.5">
               <label
                 htmlFor="driver-route"
@@ -1238,8 +1411,8 @@ export default function DriverTrip({
               </label>
 
               {loadingRoutes ? (
-                <div className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-500">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <div className="flex min-h-[44px] items-center gap-2 rounded-xl border border-blue-200 bg-white/80 px-3.5 text-sm text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" aria-hidden="true" />
                   <span>Loading routes...</span>
                 </div>
               ) : routes.length > 0 ? (
@@ -1251,7 +1424,7 @@ export default function DriverTrip({
                     setSelectedRouteCode(event.target.value);
                     setGpsError(null);
                   }}
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
+                  className="min-h-[44px] w-full rounded-xl border border-blue-200 bg-white/95 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
                 >
                   {routes.map((route) => {
                     const isMine = Boolean(user?.id && route.driver_id === user.id);
@@ -1282,7 +1455,7 @@ export default function DriverTrip({
                       setManualRouteCode(event.target.value.toUpperCase())
                     }
                     placeholder="e.g., COLLEGE"
-                    className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600/20 disabled:bg-slate-100"
+                    className="min-h-[44px] w-full rounded-xl border border-blue-200 bg-white/95 px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/20 disabled:bg-slate-100"
                   />
                   <p className="text-xs text-slate-500">
                     Share this exact route code (for example,{' '}
@@ -1307,7 +1480,7 @@ export default function DriverTrip({
                 type="button"
                 disabled={stopping}
                 onClick={() => void handleStopTrip()}
-                className="flex min-h-[54px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg bg-rose-600 px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:bg-rose-400"
+                className="flex min-h-[54px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-rose-500 to-rose-700 px-5 py-3 text-base font-semibold text-white shadow-sm transition-all hover:from-rose-600 hover:to-rose-800 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {stopping ? (
                   <>
@@ -1335,48 +1508,132 @@ export default function DriverTrip({
                 )}
 
                 {tripsTableMissing && (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-                    Run <span className="font-mono">014_bus_tracking_eta_push.sql</span> in Supabase
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/85 px-3.5 py-2.5 text-xs text-slate-700">
+                    Run <span className="font-mono font-medium text-sky-700">014_bus_tracking_eta_push.sql</span> in Supabase
                     SQL Editor to enable directions, ETA caching, push alerts, and strict RLS.
                   </div>
                 )}
 
-                <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    disabled={!activeRouteCode || !canDriveSelectedRoute || startingTrip}
-                    onClick={() => void handleStartTrip('to_college')}
-                    className="flex min-h-[60px] w-full cursor-pointer items-center justify-center gap-3 rounded-xl bg-indigo-700 px-5 py-3.5 text-base font-semibold text-white transition-colors hover:bg-indigo-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
-                  >
-                    {startingDirection === 'to_college' ? (
-                      <>
-                        <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-                        <span>Starting trip...</span>
-                      </>
-                    ) : (
-                      <>
-                        <GraduationCap className="h-5 w-5" aria-hidden="true" />
-                        <span>Heading to College</span>
-                      </>
-                    )}
-                  </button>
+                <div className="space-y-4">
+                  {/* Step 1: Source */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      1. Select Source (Departing from)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={!canDriveSelectedRoute || startingTrip}
+                        onClick={() => handleSelectSource('college')}
+                        className={`flex min-h-[54px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedSource === 'college'
+                            ? 'border-emerald-600 bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm'
+                            : 'border-emerald-200 bg-white/90 text-emerald-800 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <GraduationCap className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>College</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canDriveSelectedRoute || startingTrip}
+                        onClick={() => handleSelectSource('hostel')}
+                        className={`flex min-h-[54px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedSource === 'hostel'
+                            ? 'border-iris-600 bg-gradient-to-br from-iris-500 to-blue-700 text-white shadow-sm'
+                            : 'border-iris-200 bg-white/90 text-iris-800 hover:bg-iris-50'
+                        }`}
+                      >
+                        <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Hostel</span>
+                      </button>
+                    </div>
+                  </div>
 
+                  {/* Step 2: Destination */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      2. Select Destination (Heading to)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={!selectedSource || !canDriveSelectedRoute || startingTrip}
+                        onClick={() => handleSelectDestination('hostel')}
+                        className={`flex min-h-[54px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedDestination === 'hostel'
+                            ? 'border-amber-500 bg-gradient-to-br from-amber-500 to-coral-600 text-white shadow-sm'
+                            : 'border-amber-200 bg-white/90 text-amber-800 hover:bg-amber-50'
+                        }`}
+                      >
+                        <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Hostel</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selectedSource || !canDriveSelectedRoute || startingTrip}
+                        onClick={() => handleSelectDestination('college')}
+                        className={`flex min-h-[54px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedDestination === 'college'
+                            ? 'border-indigo-600 bg-gradient-to-br from-indigo-500 to-blue-700 text-white shadow-sm'
+                            : 'border-indigo-200 bg-white/90 text-indigo-800 hover:bg-indigo-50'
+                        }`}
+                      >
+                        <GraduationCap className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>College</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Departure alert preview */}
+                  {plannedDirection && (
+                    <div className="rydo-banner-enter rounded-xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/90 via-blue-50/60 to-emerald-50/50 px-3.5 py-3 text-xs text-indigo-950">
+                      <p className="font-semibold">
+                        Path: {getDirectionPathLabel(plannedDirection)}
+                      </p>
+                      <p className="mt-1 text-indigo-900">
+                        Alert sent to Students, Bus Coordinator &amp; Warden:{' '}
+                        <span className="font-medium">
+                          &ldquo;{getDepartureAlertTitle(plannedDirection)}&rdquo;
+                        </span>
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Step 3: Go Live & Notify */}
                   <button
                     type="button"
-                    disabled={!activeRouteCode || !canDriveSelectedRoute || startingTrip}
-                    onClick={() => void handleStartTrip('to_hostel')}
-                    className="flex min-h-[60px] w-full cursor-pointer items-center justify-center gap-3 rounded-xl bg-emerald-700 px-5 py-3.5 text-base font-semibold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                    disabled={
+                      !activeRouteCode ||
+                      !canDriveSelectedRoute ||
+                      !plannedDirection ||
+                      startingTrip
+                    }
+                    onClick={() => {
+                      if (plannedDirection) {
+                        void handleStartTrip(plannedDirection);
+                      }
+                    }}
+                    className={`flex min-h-[58px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl px-5 py-3.5 text-base font-semibold text-white shadow-sm transition-all duration-200 hover:shadow-md active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:bg-none disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none ${
+                      plannedDirection === 'to_hostel'
+                        ? 'bg-gradient-to-r from-emerald-500 to-indigo-600 hover:from-emerald-600 hover:to-indigo-700 focus-visible:outline-emerald-600'
+                        : 'bg-gradient-to-r from-[#0b7e94] via-[#3b68d6] to-[#7c52d6] hover:from-[#09687c] hover:via-[#2d53b5] hover:to-[#633cb8] focus-visible:outline-blue-600'
+                    }`}
                   >
-                    {startingDirection === 'to_hostel' ? (
+                    {startingTrip ? (
                       <>
                         <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-                        <span>Starting trip...</span>
+                        <span>Going live &amp; notifying...</span>
+                      </>
+                    ) : plannedDirection ? (
+                      <>
+                        <Bell className="h-5 w-5" aria-hidden="true" />
+                        <span>
+                          Go Live · {getDirectionPathLabel(plannedDirection)}
+                        </span>
                       </>
                     ) : (
-                      <>
-                        <Home className="h-5 w-5" aria-hidden="true" />
-                        <span>Heading to Hostel</span>
-                      </>
+                      <span>Select Source &amp; Destination</span>
                     )}
                   </button>
 
@@ -1384,7 +1641,7 @@ export default function DriverTrip({
                     type="button"
                     disabled={checkingOnce}
                     onClick={handleCheckGpsOnce}
-                    className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60"
+                    className="flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50/90 px-4 py-2 text-sm font-semibold text-sky-700 transition-colors hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:opacity-60"
                   >
                     {checkingOnce ? (
                       <>
@@ -1403,7 +1660,7 @@ export default function DriverTrip({
             )}
 
             {currentLocation && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-blue-200/70 pt-3 text-xs text-slate-600">
                 <span className="font-mono tabular-nums">
                   {currentLocation.latitude.toFixed(5)},{' '}
                   {currentLocation.longitude.toFixed(5)}
@@ -1418,7 +1675,7 @@ export default function DriverTrip({
 
         <section className="space-y-3 lg:col-span-7" aria-label="Driver live map">
           <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium text-slate-800">
+            <p className="text-sm font-semibold text-slate-800">
               {activeRouteCode
                 ? `Route ${activeRouteCode} preview`
                 : 'Map preview'}
@@ -1426,10 +1683,10 @@ export default function DriverTrip({
             <button
               type="button"
               onClick={() => setFollowLocation((prev) => !prev)}
-              className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors ${
+              className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-semibold transition-colors ${
                 followLocation
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-iris-200 bg-iris-50/90 text-iris-700'
+                  : 'border-blue-200 bg-white/90 text-slate-700 hover:bg-blue-50/60'
               }`}
             >
               <Compass className="h-3.5 w-3.5" aria-hidden="true" />

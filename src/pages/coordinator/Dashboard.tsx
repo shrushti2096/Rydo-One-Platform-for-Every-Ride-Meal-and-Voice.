@@ -9,13 +9,25 @@ import {
   Copy,
   EyeOff,
   Loader2,
+  MapPin,
   MessageSquareHeart,
   MessageSquareText,
   RefreshCw,
   User,
+  Users,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  getDepartureAlertTitle,
+  getDirectionPathLabel,
+  type TripDirection,
+} from '../../lib/busEta';
+import {
+  BUS_BOARDING_CHANGED_EVENT,
+  BUS_TRIP_STOPPED_EVENT,
+  getBusChannelName,
+} from '../../lib/busRealtime';
 import {
   computeAgeHours,
   computeIsOverdue,
@@ -33,12 +45,20 @@ import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { ComplaintStatus } from '../../types';
 
 interface CoordinatorDashboardProps {
+  onOpenLiveBus?: () => void;
   onOpenComplaints?: () => void;
   onOpenComplaintDetails?: (complaintId: string) => void;
   onOpenFeedback?: () => void;
   onOpenProfile?: () => void;
   onOpenBoard?: () => void;
   onSignOut?: () => void;
+}
+
+interface LiveTripSummary {
+  id: string;
+  routeCode: string;
+  direction: TripDirection | null;
+  startedAt: string;
 }
 
 interface RawComplaintRow {
@@ -72,6 +92,7 @@ const COORDINATOR_SQL_SETUP = `-- Run /supabase/migrations/007_coordinator_bus_c
 -- non-sensitive Bus / Transport complaints.`;
 
 export default function CoordinatorDashboard({
+  onOpenLiveBus,
   onOpenComplaints,
   onOpenComplaintDetails,
   onOpenFeedback,
@@ -87,6 +108,66 @@ export default function CoordinatorDashboard({
   const [tableMissing, setTableMissing] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [liveTrip, setLiveTrip] = useState<LiveTripSummary | null>(null);
+  const [studentsComing, setStudentsComing] = useState<number>(0);
+
+  const loadLiveTripStatus = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    try {
+      const tripRes = await supabase
+        .from('bus_trips')
+        .select('id, route_code, direction, started_at')
+        .eq('status', 'active')
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (tripRes.error) {
+        if (isMissingTableError(tripRes.error)) {
+          setLiveTrip(null);
+          setStudentsComing(0);
+        }
+        return;
+      }
+
+      if (!tripRes.data) {
+        setLiveTrip(null);
+        setStudentsComing(0);
+        return;
+      }
+
+      const row = tripRes.data as {
+        id: string;
+        route_code: string;
+        direction?: string | null;
+        started_at: string;
+      };
+      const direction: TripDirection | null =
+        row.direction === 'to_college' || row.direction === 'to_hostel'
+          ? row.direction
+          : null;
+      setLiveTrip({
+        id: String(row.id),
+        routeCode: String(row.route_code),
+        direction,
+        startedAt: String(row.started_at),
+      });
+
+      const countRes = await supabase.rpc('get_bus_stop_counts', {
+        p_route_code: String(row.route_code),
+        p_trip_id: String(row.id),
+        p_since: null,
+      });
+      if (!countRes.error && Array.isArray(countRes.data)) {
+        const total = (
+          countRes.data as Array<{ waiting_count?: number | string | null }>
+        ).reduce((sum, r) => sum + (Number(r.waiting_count ?? 0) || 0), 0);
+        setStudentsComing(total);
+      }
+    } catch {
+      // Keep previous live shuttle state on transient network error.
+    }
+  }, []);
 
   const loadDashboard = useCallback(async (isManualRefresh = false) => {
     if (!isSupabaseConfigured) {
@@ -193,10 +274,11 @@ export default function CoordinatorDashboard({
 
   useEffect(() => {
     void loadDashboard(false);
-  }, [loadDashboard]);
+    void loadLiveTripStatus();
+  }, [loadDashboard, loadLiveTripStatus]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured || tableMissing) return;
+    if (!isSupabaseConfigured) return;
 
     const channel = supabase
       .channel('coordinator-dashboard-live')
@@ -205,12 +287,42 @@ export default function CoordinatorDashboard({
         { event: '*', schema: 'public', table: 'complaints' },
         () => void loadDashboard(true)
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bus_trips' },
+        () => void loadLiveTripStatus()
+      )
+      .subscribe();
+
+    const timer = window.setInterval(() => {
+      void loadLiveTripStatus();
+    }, 20000);
+
+    return () => {
+      window.clearInterval(timer);
+      void supabase.removeChannel(channel);
+    };
+  }, [loadDashboard, loadLiveTripStatus]);
+
+  // Listen directly to live "I'm coming" broadcasts for the active shuttle route.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !liveTrip?.routeCode) return;
+
+    const busChannel = supabase
+      .channel(getBusChannelName(liveTrip.routeCode))
+      .on('broadcast', { event: BUS_BOARDING_CHANGED_EVENT }, () => {
+        void loadLiveTripStatus();
+      })
+      .on('broadcast', { event: BUS_TRIP_STOPPED_EVENT }, () => {
+        setLiveTrip(null);
+        setStudentsComing(0);
+      })
       .subscribe();
 
     return () => {
-      void supabase.removeChannel(channel);
+      void supabase.removeChannel(busChannel);
     };
-  }, [loadDashboard, tableMissing]);
+  }, [liveTrip?.routeCode, loadLiveTripStatus]);
 
   const counts = useMemo(() => {
     let open = 0;
@@ -264,9 +376,9 @@ export default function CoordinatorDashboard({
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
+      <header className="rydo-hero-surface flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-end sm:justify-between sm:p-6">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-indigo-700">
             Bus Coordinator Portal
             {lastUpdated && (
               <>
@@ -279,7 +391,7 @@ export default function CoordinatorDashboard({
               </>
             )}
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Bus Complaints Dashboard
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -289,11 +401,24 @@ export default function CoordinatorDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenLiveBus && (
+            <button
+              type="button"
+              onClick={onOpenLiveBus}
+              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/90 px-3.5 py-2 text-sm font-medium text-indigo-800 shadow-xs transition-all hover:bg-indigo-100 whitespace-nowrap shrink-0"
+            >
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+              <span>Live Bus</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => void loadDashboard(true)}
+            onClick={() => {
+              void loadDashboard(true);
+              void loadLiveTripStatus();
+            }}
             disabled={loading || refreshing}
-            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-sm font-medium text-slate-800 shadow-xs transition-all hover:bg-white hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <RefreshCw
               className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
@@ -305,7 +430,7 @@ export default function CoordinatorDashboard({
             <button
               type="button"
               onClick={onOpenComplaints}
-              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="rydo-btn-primary inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold whitespace-nowrap shrink-0"
             >
               <MessageSquareText className="h-4 w-4" aria-hidden="true" />
               <span>Bus Complaints</span>
@@ -314,7 +439,58 @@ export default function CoordinatorDashboard({
         </div>
       </header>
 
-      <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700">
+      {/* Live Shuttle & Dynamic Students Coming */}
+      <section
+        aria-label="Live shuttle status"
+        className={`rydo-banner-enter flex flex-col gap-4 rounded-2xl border p-5 transition-all sm:flex-row sm:items-center sm:justify-between ${
+          liveTrip
+            ? 'border-emerald-200/90 bg-gradient-to-r from-emerald-50/90 via-white to-indigo-50/50 shadow-sm'
+            : 'rydo-card'
+        }`}
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                liveTrip ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <h2 className="text-sm font-semibold text-slate-900">
+              {liveTrip
+                ? `Live · ${liveTrip.routeCode} (${getDirectionPathLabel(liveTrip.direction)})`
+                : 'Campus Shuttle · Not active right now'}
+            </h2>
+          </div>
+          <p className="text-xs text-slate-700">
+            {liveTrip
+              ? getDepartureAlertTitle(liveTrip.direction)
+              : 'You will receive an alert automatically as soon as the driver departs.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 py-2 text-xs shadow-xs">
+            <Users className="h-4 w-4 text-indigo-700" aria-hidden="true" />
+            <span className="text-slate-600">Students coming:</span>
+            <span className="text-sm font-bold text-slate-900 tabular-nums">
+              {liveTrip ? studentsComing : 0}
+            </span>
+          </div>
+          {onOpenLiveBus && (
+            <button
+              type="button"
+              onClick={onOpenLiveBus}
+              className="rydo-btn-primary inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+            >
+              <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Open Live Bus</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      <div className="rydo-card flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs text-slate-700">
         <EyeOff
           className="mt-0.5 h-4 w-4 shrink-0 text-indigo-700"
           aria-hidden="true"
@@ -329,7 +505,7 @@ export default function CoordinatorDashboard({
       {error && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          className="rydo-banner-enter flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-xs"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
           <span>{error}</span>
@@ -373,128 +549,88 @@ export default function CoordinatorDashboard({
         aria-label="Bus complaint counts"
         className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
       >
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rydo-tint-blue rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs" style={{ animationDelay: '30ms' }}>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Open</p>
-            <Clock className="h-4 w-4 text-indigo-700" aria-hidden="true" />
+            <p className="text-xs font-semibold text-blue-800">Open</p>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-xs">
+              <Clock className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+          <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-blue-500" aria-hidden="true" />
             ) : (
               counts.open
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-slate-600">
             Pending, in progress, or escalated
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rydo-tint-mint rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs" style={{ animationDelay: '75ms' }}>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Resolved</p>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <p className="text-xs font-semibold text-emerald-800">Resolved</p>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-emerald-700 text-white shadow-xs">
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
+          <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-emerald-500" aria-hidden="true" />
             ) : (
               counts.resolved
             )}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+          <p className="mt-1 text-xs text-slate-600 tabular-nums">
             {loading ? '—' : `Out of ${counts.total} total bus reports`}
           </p>
         </div>
 
         <div
-          className={`rounded-xl border p-5 ${
-            !loading && counts.overdue > 0
-              ? 'border-rose-200 bg-rose-50/70'
-              : 'border-slate-200 bg-white'
-          }`}
+          className="rydo-tint-rose rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs"
+          style={{ animationDelay: '120ms' }}
         >
           <div className="flex items-center justify-between gap-2">
-            <p
-              className={`text-xs font-medium ${
-                !loading && counts.overdue > 0 ? 'text-rose-800' : 'text-slate-500'
-              }`}
-            >
+            <p className="text-xs font-semibold text-rose-800">
               Overdue
             </p>
-            <AlertTriangle
-              className={`h-4 w-4 ${
-                !loading && counts.overdue > 0 ? 'text-rose-600' : 'text-slate-400'
-              }`}
-              aria-hidden="true"
-            />
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-rose-500 to-rose-700 text-white shadow-xs">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p
-            className={`mt-2 text-3xl font-semibold tracking-tight tabular-nums ${
-              !loading && counts.overdue > 0 ? 'text-rose-950' : 'text-slate-900'
-            }`}
-          >
+          <p className="mt-3 text-3xl font-bold tracking-tight text-rose-950 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-rose-500" aria-hidden="true" />
             ) : (
               counts.overdue
             )}
           </p>
-          <p
-            className={`mt-1 text-xs ${
-              !loading && counts.overdue > 0 ? 'text-rose-800' : 'text-slate-500'
-            }`}
-          >
+          <p className="mt-1 text-xs text-rose-800/80">
             Past 24h urgent / 72h normal SLA
           </p>
         </div>
 
         <div
-          className={`rounded-xl border p-5 ${
-            !loading && counts.awaitingReview > 0
-              ? 'border-amber-200 bg-amber-50/70'
-              : 'border-slate-200 bg-white'
-          }`}
+          className="rydo-tint-amber rydo-card-hover rydo-card-rise rounded-2xl p-5 shadow-xs"
+          style={{ animationDelay: '165ms' }}
         >
           <div className="flex items-center justify-between gap-2">
-            <p
-              className={`text-xs font-medium ${
-                !loading && counts.awaitingReview > 0
-                  ? 'text-amber-900'
-                  : 'text-slate-500'
-              }`}
-            >
+            <p className="text-xs font-semibold text-amber-800">
               Awaiting Approval
             </p>
-            <MessageSquareText
-              className={`h-4 w-4 ${
-                !loading && counts.awaitingReview > 0
-                  ? 'text-amber-600'
-                  : 'text-slate-400'
-              }`}
-              aria-hidden="true"
-            />
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-amber-600 text-white shadow-xs">
+              <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p
-            className={`mt-2 text-3xl font-semibold tracking-tight tabular-nums ${
-              !loading && counts.awaitingReview > 0
-                ? 'text-amber-950'
-                : 'text-slate-900'
-            }`}
-          >
+          <p className="mt-3 text-3xl font-bold tracking-tight text-amber-950 tabular-nums">
             {loading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+              <Loader2 className="h-6 w-6 animate-spin text-amber-500" aria-hidden="true" />
             ) : (
               counts.awaitingReview
             )}
           </p>
-          <p
-            className={`mt-1 text-xs ${
-              !loading && counts.awaitingReview > 0
-                ? 'text-amber-800'
-                : 'text-slate-500'
-            }`}
-          >
+          <p className="mt-1 text-xs text-amber-800/80">
             Needs review for public board
           </p>
         </div>
@@ -502,8 +638,8 @@ export default function CoordinatorDashboard({
 
       {/* Main Content */}
       <div className="grid items-start gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
+        <section className="rydo-tint-iris rydo-card-rise rounded-2xl p-6 shadow-xs lg:col-span-8" style={{ animationDelay: '190ms' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Active Bus Complaints
@@ -516,10 +652,10 @@ export default function CoordinatorDashboard({
               <button
                 type="button"
                 onClick={onOpenComplaints}
-                className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-indigo-700 hover:text-indigo-800 hover:underline whitespace-nowrap"
+                className="group inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-indigo-700 hover:text-indigo-800 whitespace-nowrap"
               >
                 <span>Open full queue</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -527,7 +663,7 @@ export default function CoordinatorDashboard({
           {loading ? (
             <div className="mt-4 space-y-3" aria-busy="true">
               {[0, 1, 2].map((idx) => (
-                <div key={idx} className="h-16 animate-pulse rounded-lg bg-slate-100" />
+                <div key={idx} className="rydo-skeleton h-16 rounded-xl" />
               ))}
             </div>
           ) : priorityQueue.length === 0 ? (
@@ -613,7 +749,7 @@ export default function CoordinatorDashboard({
           )}
         </section>
 
-        <aside className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-4">
+        <aside className="rydo-tint-teal rydo-card-rise rounded-2xl p-6 shadow-xs lg:col-span-4" style={{ animationDelay: '220ms' }}>
           <h2 className="text-base font-semibold text-slate-900">
             Quick Actions
           </h2>
@@ -622,56 +758,69 @@ export default function CoordinatorDashboard({
           </p>
 
           <div className="mt-4 space-y-2.5">
+            {onOpenLiveBus && (
+              <button
+                type="button"
+                onClick={onOpenLiveBus}
+                className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-emerald-200/90 bg-emerald-50/90 px-3.5 py-2 text-xs font-semibold text-emerald-950 transition-all hover:bg-emerald-100"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                  <span>Open Live Bus Map</span>
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 text-emerald-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              </button>
+            )}
             {onOpenComplaints && (
               <button
                 type="button"
                 onClick={onOpenComplaints}
-                className="flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs font-medium text-indigo-900 transition-colors hover:bg-indigo-100"
+                className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-indigo-200/90 bg-indigo-50/90 px-3.5 py-2 text-xs font-semibold text-indigo-900 transition-all hover:bg-indigo-100"
               >
                 <span className="inline-flex items-center gap-2">
-                  <MessageSquareText className="h-4 w-4 text-indigo-700" aria-hidden="true" />
+                  <MessageSquareText className="h-4 w-4 text-indigo-600" aria-hidden="true" />
                   <span>Review Bus Complaints</span>
                 </span>
-                <ArrowRight className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 text-indigo-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </button>
             )}
             {onOpenFeedback && (
               <button
                 type="button"
                 onClick={onOpenFeedback}
-                className="flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+                className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-amber-200/90 bg-amber-50/85 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-all hover:bg-amber-100"
               >
                 <span className="inline-flex items-center gap-2">
-                  <MessageSquareHeart className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                  <MessageSquareHeart className="h-4 w-4 text-amber-600" aria-hidden="true" />
                   <span>Anonymous Bus Feedback</span>
                 </span>
-                <ArrowRight className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 text-amber-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </button>
             )}
             {onOpenBoard && (
               <button
                 type="button"
                 onClick={onOpenBoard}
-                className="flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+                className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-iris-200/90 bg-iris-50/85 px-3.5 py-2 text-xs font-semibold text-iris-800 transition-all hover:bg-iris-100"
               >
                 <span className="inline-flex items-center gap-2">
-                  <MessageSquareText className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                  <MessageSquareText className="h-4 w-4 text-iris-600" aria-hidden="true" />
                   <span>Public Complaint Board</span>
                 </span>
-                <ArrowRight className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 text-iris-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </button>
             )}
             {onOpenProfile && (
               <button
                 type="button"
                 onClick={onOpenProfile}
-                className="flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+                className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-sky-200/90 bg-sky-50/85 px-3.5 py-2 text-xs font-semibold text-sky-700 transition-all hover:bg-sky-100"
               >
                 <span className="inline-flex items-center gap-2">
-                  <User className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                  <User className="h-4 w-4 text-sky-600" aria-hidden="true" />
                   <span>My Profile</span>
                 </span>
-                <ArrowRight className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 text-sky-600 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </button>
             )}
           </div>

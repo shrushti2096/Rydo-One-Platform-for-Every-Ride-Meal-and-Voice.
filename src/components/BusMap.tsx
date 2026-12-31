@@ -66,12 +66,12 @@ function buildEndpointIcon(kind: 'college' | 'hostel', confirmed: boolean): L.Di
   const bg =
     kind === 'college'
       ? confirmed
-        ? 'bg-indigo-700'
-        : 'bg-indigo-400'
+        ? 'bg-gradient-to-br from-blue-600 to-iris-600'
+        : 'bg-blue-400'
       : confirmed
-        ? 'bg-emerald-700'
+        ? 'bg-gradient-to-br from-emerald-500 to-teal-600'
         : 'bg-emerald-400';
-  el.className = `flex h-9 w-9 items-center justify-center rounded-lg border-2 border-white text-xs font-bold text-white shadow-lg ${bg}`;
+  el.className = `flex h-9 w-9 items-center justify-center rounded-xl border-2 border-white text-xs font-bold text-white shadow-lg ${bg}`;
   el.textContent = kind === 'college' ? 'C' : 'H';
   return L.divIcon({
     html: el,
@@ -87,10 +87,10 @@ function buildStopIcon(stopOrder: number, isSelected: boolean, isConfirmed: bool
   const base =
     'flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-semibold tabular-nums shadow-md transition-transform';
   const variant = isConfirmed
-    ? 'bg-emerald-600 text-white border-white ring-2 ring-emerald-600/40 scale-110'
+    ? 'bg-emerald-600 text-white border-white ring-2 ring-emerald-500/40 scale-110'
     : isSelected
-      ? 'bg-indigo-700 text-white border-white ring-2 ring-indigo-700/35 scale-110'
-      : 'bg-white text-slate-900 border-slate-700';
+      ? 'bg-iris-600 text-white border-white ring-2 ring-iris-500/35 scale-110'
+      : 'bg-white text-indigo-900 border-indigo-600';
 
   el.className = `${base} ${variant}`;
   if (isConfirmed) {
@@ -113,10 +113,10 @@ function buildStopIcon(stopOrder: number, isSelected: boolean, isConfirmed: bool
 function buildBusIcon(routeCode?: string, delayed = false): L.DivIcon {
   const el = document.createElement('div');
   const bg = delayed
-    ? 'bg-amber-600 ring-2 ring-amber-400/50'
-    : 'bg-slate-900';
+    ? 'bg-gradient-to-r from-amber-500 to-coral-600 ring-2 ring-amber-400/50'
+    : 'bg-gradient-to-r from-[#0b7e94] via-[#3b68d6] to-[#7c52d6] ring-2 ring-blue-300/60';
   el.className =
-    `inline-flex items-center gap-1.5 rounded-lg border-2 border-white ${bg} px-2.5 py-1.5 text-xs font-semibold text-white shadow-lg whitespace-nowrap`;
+    `inline-flex items-center gap-1.5 rounded-xl border-2 border-white ${bg} px-2.5 py-1.5 text-xs font-semibold text-white shadow-lg whitespace-nowrap`;
 
   const svgWrap = document.createElement('span');
   svgWrap.className = 'inline-flex shrink-0';
@@ -143,7 +143,7 @@ function buildBusIcon(routeCode?: string, delayed = false): L.DivIcon {
 function buildPickIcon(): L.DivIcon {
   const el = document.createElement('div');
   el.className =
-    'flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-amber-500 text-white shadow-lg ring-2 ring-amber-500/40';
+    'flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-gradient-to-br from-amber-500 to-coral-600 text-white shadow-lg ring-2 ring-amber-500/40';
   el.innerHTML =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
 
@@ -317,9 +317,9 @@ export function BusMap({
 
     if (safeRouteLine.length >= 2) {
       polylineRef.current = L.polyline(safeRouteLine, {
-        color: '#4338ca',
+        color: '#3b68d6',
         weight: 5,
-        opacity: 0.85,
+        opacity: 0.9,
       }).addTo(map);
     } else if (safeStops.length >= 2) {
       const latLngs: [number, number][] = safeStops.map((s) => [
@@ -327,9 +327,9 @@ export function BusMap({
         s.longitude,
       ]);
       polylineRef.current = L.polyline(latLngs, {
-        color: '#4338ca',
+        color: '#7c52d6',
         weight: 4,
-        opacity: 0.75,
+        opacity: 0.8,
         dashArray: '6 6',
       }).addTo(map);
     } else if (endpoints?.college && endpoints?.hostel) {
@@ -339,9 +339,9 @@ export function BusMap({
           [endpoints.college.lat, endpoints.college.lng],
         ],
         {
-          color: '#6366f1',
+          color: '#0b7e94',
           weight: 3,
-          opacity: 0.55,
+          opacity: 0.65,
           dashArray: '6 8',
         }
       ).addTo(map);
@@ -537,7 +537,7 @@ export function BusMap({
   }, [pickMarker]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+    <div className="overflow-hidden rounded-2xl border border-blue-200/80 bg-indigo-50/40 shadow-sm">
       <div
         ref={containerRef}
         className={`relative z-0 w-full ${heightClassName}`}
