@@ -156,6 +156,16 @@ export function getDepartureAlertTitle(direction: TripDirection | null | undefin
   return 'Bus has departed';
 }
 
+export function getArrivalAlertTitle(direction: TripDirection | null | undefined): string {
+  if (direction === 'to_hostel') {
+    return 'Bus has arrived at Hostel';
+  }
+  if (direction === 'to_college') {
+    return 'Bus has arrived at College';
+  }
+  return 'Bus has arrived';
+}
+
 export function getDirectionLabel(direction: TripDirection | null | undefined): string {
   if (direction === 'to_college') return 'Hostel → College';
   if (direction === 'to_hostel') return 'College → Hostel';

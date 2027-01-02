@@ -165,7 +165,7 @@ export async function enableBusPushNotifications(userId: string): Promise<{
 
   return {
     ok: true,
-    message: 'Notifications enabled. You will be alerted when a bus trip starts.',
+    message: 'Notifications enabled. You will be alerted when a bus departs or arrives.',
   };
 }
 

@@ -20,7 +20,9 @@ self.addEventListener('push', (event) => {
         tag:
           typeof parsed.tripId === 'string'
             ? `rydo-trip-${parsed.tripId}`
-            : payload.tag,
+            : typeof parsed.menuDate === 'string'
+              ? `rydo-menu-${parsed.menuDate}`
+              : payload.tag,
       };
     } catch {
       payload.body = event.data.text() || payload.body;

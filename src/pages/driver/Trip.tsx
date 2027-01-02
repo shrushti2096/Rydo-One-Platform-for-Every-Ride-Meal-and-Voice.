@@ -27,6 +27,7 @@ import {
   DEFAULT_HOSTEL_ADDRESS,
   ETA_CLIENT_REFRESH_MS,
   GPS_UPDATE_INTERVAL_MS,
+  getArrivalAlertTitle,
   getDepartureAlertTitle,
   getDirectionDestinationShort,
   getDirectionFromEndpoints,
@@ -54,7 +55,6 @@ import type { BusLocation } from '../../types';
 interface DriverTripProps {
   onOpenStudentCount?: () => void;
   onOpenProfile?: () => void;
-  onOpenBoard?: () => void;
   onSignOut?: () => void;
 }
 
@@ -89,6 +89,7 @@ interface StoredTrip {
   tripId: string | null;
   startedAt: string;
   direction: TripDirection | null;
+  driverId?: string | null;
 }
 
 type SharingStatus = 'idle' | 'acquiring' | 'sharing' | 'error';
@@ -98,8 +99,9 @@ const ACTIVE_TRIP_STORAGE_KEY = 'smart-hostel-driver-active-trip';
 const DB_UPSERT_INTERVAL_MS = GPS_UPDATE_INTERVAL_MS; // 6s (within 5–10s target)
 const BROADCAST_INTERVAL_MS = 5000; // 5s
 
-const BUS_SETUP_SQL = `-- Run /supabase/migrations/010_bus_trips_and_strict_rls.sql
--- and /supabase/migrations/014_bus_tracking_eta_push.sql in your Supabase SQL Editor.`;
+const BUS_SETUP_SQL = `-- Run /supabase/migrations/010_bus_trips_and_strict_rls.sql,
+-- /supabase/migrations/014_bus_tracking_eta_push.sql,
+-- and /supabase/migrations/018_fix_bus_locations_rls.sql in your Supabase SQL Editor.`;
 
 function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
   return isMissingTable(error);
@@ -130,6 +132,10 @@ function readStoredTrip(): StoredTrip | null {
         direction:
           parsed.direction === 'to_college' || parsed.direction === 'to_hostel'
             ? parsed.direction
+            : null,
+        driverId:
+          typeof parsed.driverId === 'string' && parsed.driverId.trim()
+            ? parsed.driverId.trim()
             : null,
       };
     }
@@ -258,12 +264,16 @@ export default function DriverTrip({
   const lastBroadcastRef = useRef<number>(0);
   const lastEtaRequestRef = useRef<number>(0);
   const dbLocationTableMissingRef = useRef<boolean>(false);
+  const dbSyncBlockedRef = useRef<boolean>(false);
+  const arrivalAlertSentTripRef = useRef<string | null>(null);
 
   const activeRouteCode = (
     routes.length > 0 ? selectedRouteCode : manualRouteCode
   ).trim();
 
-  const isAdmin = (user?.role ?? '').toLowerCase() === 'admin';
+  const isAdmin = ['admin', 'super_admin'].includes(
+    (user?.role ?? '').toLowerCase()
+  );
   const plannedDirection = useMemo(
     () => getDirectionFromEndpoints(selectedSource, selectedDestination),
     [selectedSource, selectedDestination]
@@ -492,6 +502,43 @@ export default function DriverTrip({
     return Boolean(user?.id && activeRoute.driver_id === user.id);
   }, [isAdmin, routes.length, driverColMissing, activeRoute, user?.id]);
 
+  // If a resumed localStorage trip belongs to another user or an unassigned route, stop it
+  // instead of spamming 403 Forbidden errors to bus_locations every 6 seconds.
+  useEffect(() => {
+    if (!tripActive || loadingRoutes || routes.length === 0 || driverColMissing) {
+      return;
+    }
+    const storedDriverMismatch = Boolean(
+      initialTripRef.current?.driverId &&
+        user?.id &&
+        initialTripRef.current.driverId !== user.id
+    );
+    if (storedDriverMismatch || !canDriveSelectedRoute) {
+      initialTripRef.current = null;
+      saveStoredTrip(null);
+      dbSyncBlockedRef.current = false;
+      setTripActive(false);
+      setActiveTripId(null);
+      setTripDirection(null);
+      setTripStartedAt(null);
+      setSharingStatus('idle');
+      setDbSyncError(null);
+      setGpsError(
+        activeRouteCode
+          ? `Your account is not assigned to route ${activeRouteCode}. Ask an Admin to assign you in Buses, Routes & Stops before going live.`
+          : null
+      );
+    }
+  }, [
+    tripActive,
+    loadingRoutes,
+    routes.length,
+    driverColMissing,
+    canDriveSelectedRoute,
+    user?.id,
+    activeRouteCode,
+  ]);
+
   const mapEndpoints = useMemo<BusEndpoints>(() => {
     if (!activeRoute) return {};
     return {
@@ -544,6 +591,30 @@ export default function DriverTrip({
     }
     return isWithinArrivalRadius(currentLocation.latitude, currentLocation.longitude, lat, lng);
   }, [tripActive, currentLocation, tripDirection, activeRoute]);
+
+  // Automatically emit the "Bus arrived" alert once when entering within 100 m of destination.
+  useEffect(() => {
+    if (!suggestEndTrip || !tripActive || !activeTripId || !isSupabaseConfigured) {
+      return;
+    }
+    if (arrivalAlertSentTripRef.current === activeTripId) {
+      return;
+    }
+    arrivalAlertSentTripRef.current = activeTripId;
+    const arrivalTitle = getArrivalAlertTitle(tripDirection);
+    supabase.functions
+      .invoke('send-trip-push', {
+        body: { tripId: activeTripId, eventType: 'arrived' },
+      })
+      .then(() => {
+        setAlertDispatchNotice(
+          `Arrival alert sent to Students, Bus Coordinator & Warden: "${arrivalTitle}".`
+        );
+      })
+      .catch(() => {
+        // DB trigger on End Trip still emits the arrival alert cleanly.
+      });
+  }, [suggestEndTrip, tripActive, activeTripId, tripDirection]);
 
   useEffect(() => {
     if (!tripActive || !tripStartedAt) return;
@@ -635,6 +706,7 @@ export default function DriverTrip({
       if (
         isSupabaseConfigured &&
         !dbLocationTableMissingRef.current &&
+        !dbSyncBlockedRef.current &&
         (force || now - lastDbWriteRef.current >= DB_UPSERT_INTERVAL_MS)
       ) {
         lastDbWriteRef.current = now;
@@ -654,12 +726,24 @@ export default function DriverTrip({
               dbLocationTableMissingRef.current = true;
               setDbLocationTableMissing(true);
               setDbSyncError(null);
+            } else if (
+              error.code === '42501' ||
+              /row-level security|permission denied|forbidden/i.test(
+                error.message ?? ''
+              )
+            ) {
+              // Stop spamming 403 every 6s until the driver restarts the trip after fixing assignment/RLS.
+              dbSyncBlockedRef.current = true;
+              setDbSyncError(
+                `Permission denied saving GPS for route ${targetRoute}. Make sure this account is assigned to ${targetRoute} in Admin → Buses, Routes & Stops and that migration 018_fix_bus_locations_rls.sql has been run in Supabase.`
+              );
             } else {
               setDbSyncError(
                 error.message || 'Could not save live coordinates to bus_locations.'
               );
             }
           } else {
+            dbSyncBlockedRef.current = false;
             setDbSyncError(null);
             setDbSavedAt(new Date());
             setUpdatesSent((prev) => prev + 1);
@@ -817,6 +901,7 @@ export default function DriverTrip({
     setTotalStudentsComing(0);
     setTripsTableMissing(false);
     dbLocationTableMissingRef.current = false;
+    dbSyncBlockedRef.current = false;
     setDbLocationTableMissing(false);
 
     let tripId: string | null = null;
@@ -888,14 +973,23 @@ export default function DriverTrip({
     setTripActive(true);
     setSharingStatus('acquiring');
     setFollowLocation(true);
-    saveStoredTrip({ routeCode: activeRouteCode, tripId, startedAt, direction });
+    saveStoredTrip({
+      routeCode: activeRouteCode,
+      tripId,
+      startedAt,
+      direction,
+      driverId: user?.id ?? null,
+    });
 
     // Notify all active students, bus coordinators & wardens (DB trigger emits in-app Realtime alert).
+    arrivalAlertSentTripRef.current = null;
     const departureTitle = getDepartureAlertTitle(direction);
     if (tripId && isSupabaseConfigured) {
       void fetchComingCount(activeRouteCode, tripId);
       supabase.functions
-        .invoke('send-trip-push', { body: { tripId } })
+        .invoke('send-trip-push', {
+          body: { tripId, eventType: 'departed' },
+        })
         .then(({ data, error: invokeErr }) => {
           if (invokeErr) {
             setAlertDispatchNotice(
@@ -988,6 +1082,17 @@ export default function DriverTrip({
               .eq('route_code', routeToClear)
               .eq('status', 'active');
         await endQuery;
+        // Send Web Push arrival alert (server deduplicates atomically if already sent at 100 m).
+        if (tripToEnd && arrivalAlertSentTripRef.current !== tripToEnd) {
+          arrivalAlertSentTripRef.current = tripToEnd;
+          await supabase.functions
+            .invoke('send-trip-push', {
+              body: { tripId: tripToEnd, eventType: 'arrived' },
+            })
+            .catch(() => {
+              // In-app arrival alert is still emitted by the DB trigger on status='ended'.
+            });
+        }
       } catch {
         // Ignore trip update failure on stop; still clear local state.
       }
@@ -1005,12 +1110,16 @@ export default function DriverTrip({
     }
 
     saveStoredTrip(null);
+    initialTripRef.current = null;
+    dbSyncBlockedRef.current = false;
+    arrivalAlertSentTripRef.current = null;
     setActiveTripId(null);
     setTripDirection(null);
     setTripActive(false);
     setTripStartedAt(null);
     setSharingStatus('idle');
     setGpsError(null);
+    setDbSyncError(null);
     setAlertDispatchNotice(null);
     setTotalStudentsComing(0);
     setCurrentLocation(null);

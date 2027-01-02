@@ -110,6 +110,7 @@ interface RawEtaCacheRow {
 
 interface TripAlertBanner {
   id: string;
+  eventType: 'departed' | 'arrived';
   title: string;
   body: string;
   createdAt: string;
@@ -531,7 +532,7 @@ export default function LiveBus() {
     return () => window.clearInterval(timer);
   }, [fetchLiveLocations, fetchCachedEta, fetchStopCounts, selectedRouteCode, activeTrip]);
 
-  // Subscribe to global trip start notifications (in-app Realtime alerts).
+  // Subscribe to global trip departure & arrival notifications (in-app Realtime alerts).
   useEffect(() => {
     if (!isSupabaseConfigured || !user?.id) return;
     const notifChannel = supabase
@@ -542,17 +543,40 @@ export default function LiveBus() {
         (change) => {
           const row = change.new as {
             id?: string;
+            event_type?: string | null;
             title?: string;
             body?: string;
             created_at?: string;
           } | null;
           if (!row?.title) return;
+          const eventType: 'departed' | 'arrived' =
+            row.event_type === 'arrived' || /arrived/i.test(row.title)
+              ? 'arrived'
+              : 'departed';
+          const body =
+            row.body ??
+            (eventType === 'arrived'
+              ? 'The bus has reached its destination.'
+              : 'Tap Refresh to view the live bus map.');
           setTripAlert({
             id: row.id ?? String(Date.now()),
+            eventType,
             title: row.title,
-            body: row.body ?? 'Tap Refresh to view the live bus map.',
+            body,
             createdAt: row.created_at ?? new Date().toISOString(),
           });
+          if (
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted' &&
+            document.hidden
+          ) {
+            try {
+              new Notification(row.title, { body, icon: '/icon.png' });
+            } catch {
+              // Ignore browser notification errors.
+            }
+          }
           if (selectedRouteCode) {
             void fetchActiveTripAndCheckIn(selectedRouteCode);
           }
@@ -917,7 +941,21 @@ export default function LiveBus() {
   }
 
   async function handleImComing() {
-    if (!selectedStop || !selectedRouteCode) return;
+    const checkInTarget =
+      selectedStop ??
+      (routeStops.length === 0 && (activeTrip || tripsTableMissing)
+        ? {
+            stopOrder: 0,
+            name:
+              tripDirection === 'to_hostel'
+                ? 'College Pickup'
+                : tripDirection === 'to_college'
+                  ? 'Hostel Pickup'
+                  : 'Direct Shuttle Pickup',
+          }
+        : null);
+
+    if (!checkInTarget || !selectedRouteCode) return;
     if (!user?.id) {
       setActionError('Please sign in to let the driver know you are coming.');
       return;
@@ -935,8 +973,8 @@ export default function LiveBus() {
     try {
       const insertPayload: Record<string, unknown> = {
         route_code: selectedRouteCode,
-        stop_order: selectedStop.stopOrder,
-        stop_name: selectedStop.name,
+        stop_order: checkInTarget.stopOrder,
+        stop_name: checkInTarget.name,
         student_id: user.id,
       };
       if (activeTrip?.id) {
@@ -968,14 +1006,16 @@ export default function LiveBus() {
         id: data?.id ? String(data.id) : null,
         tripId: activeTrip?.id ?? null,
         routeCode: selectedRouteCode,
-        stopOrder: selectedStop.stopOrder,
-        stopName: selectedStop.name,
+        stopOrder: checkInTarget.stopOrder,
+        stopName: checkInTarget.name,
         savedAt: String(data?.created_at ?? new Date().toISOString()),
       };
 
       setConfirmedIntent(nextIntent);
       setActionNotice(
-        `Sent to driver for Stop ${selectedStop.stopOrder} · ${selectedStop.name}.`
+        checkInTarget.stopOrder === 0
+          ? `Sent to driver for ${checkInTarget.name}.`
+          : `Sent to driver for Stop ${checkInTarget.stopOrder} · ${checkInTarget.name}.`
       );
       await notifyDriverBoardingChanged(selectedRouteCode, activeTrip?.id ?? null);
       // Immediately refresh our own view because broadcast uses self: false.
@@ -1021,8 +1061,18 @@ export default function LiveBus() {
     }
   }
 
+  const directPickupLabel =
+    tripDirection === 'to_hostel'
+      ? 'College Pickup'
+      : tripDirection === 'to_college'
+        ? 'Hostel Pickup'
+        : 'Direct Shuttle Pickup';
+
+  const hasCheckInTarget =
+    Boolean(selectedStop) || (routeStops.length === 0 && (Boolean(activeTrip) || tripsTableMissing));
+
   const canCheckIn =
-    Boolean(selectedStop) &&
+    hasCheckInTarget &&
     Boolean(user?.id) &&
     (Boolean(activeTrip) || tripsTableMissing) &&
     !loadingTrip;
@@ -1108,20 +1158,38 @@ export default function LiveBus() {
       {tripAlert && (
         <div
           role="alert"
-          className="rydo-banner-enter flex items-start justify-between gap-3 rounded-2xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50 via-blue-50/70 to-emerald-50/60 px-4 py-3.5 text-sm text-indigo-950 shadow-sm"
+          className={`rydo-banner-enter flex items-start justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm shadow-sm ${
+            tripAlert.eventType === 'arrived'
+              ? 'border-emerald-200/90 bg-gradient-to-r from-emerald-50 via-white to-teal-50/70 text-emerald-950'
+              : 'border-indigo-200/90 bg-gradient-to-r from-indigo-50 via-blue-50/70 to-emerald-50/60 text-indigo-950'
+          }`}
         >
           <span className="flex items-start gap-2.5">
-            <Bell className="mt-0.5 h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true" />
+            {tripAlert.eventType === 'arrived' ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            ) : (
+              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true" />
+            )}
             <span>
               <strong className="font-semibold">{tripAlert.title}</strong>
-              <span className="block text-xs text-indigo-800 mt-0.5">{tripAlert.body}</span>
+              <span
+                className={`block text-xs mt-0.5 ${
+                  tripAlert.eventType === 'arrived' ? 'text-emerald-800' : 'text-indigo-800'
+                }`}
+              >
+                {tripAlert.body}
+              </span>
             </span>
           </span>
           <button
             type="button"
             onClick={() => setTripAlert(null)}
             aria-label="Dismiss trip alert"
-            className="cursor-pointer text-indigo-700 hover:text-indigo-950"
+            className={`cursor-pointer ${
+              tripAlert.eventType === 'arrived'
+                ? 'text-emerald-700 hover:text-emerald-950'
+                : 'text-indigo-700 hover:text-indigo-950'
+            }`}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -1426,18 +1494,24 @@ export default function LiveBus() {
                 ))}
               </div>
             ) : routeStops.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 px-4 py-7 text-center">
+              <div className="rounded-xl border border-dashed border-iris-200 bg-white/70 px-4 py-6 text-center">
                 <Bus
-                  className="mx-auto h-6 w-6 text-slate-400"
+                  className="mx-auto h-6 w-6 text-iris-500"
                   aria-hidden="true"
                 />
-                <p className="mt-2 text-sm font-medium text-slate-900">
-                  No bus stops configured yet
+                <p className="mt-2 text-sm font-semibold text-slate-900">
+                  {activeTrip ? directPickupLabel : 'Direct College ↔ Hostel shuttle'}
                 </p>
                 <p className="mt-1 text-xs text-slate-600">
-                  Ask an Admin to add stops for this route in Buses, Routes &amp;
-                  Stops.
+                  {activeTrip
+                    ? 'No intermediate stops set — you can tap "I\'m coming" below directly.'
+                    : 'No intermediate stops configured yet. You can still tap "I\'m coming" once the driver goes live.'}
                 </p>
+                {activeTrip && !countsUnavailable && (stopCounts[0] ?? 0) > 0 && (
+                  <p className="mt-2 inline-flex rounded-lg bg-iris-50 px-2.5 py-1 text-xs font-semibold text-iris-800 tabular-nums">
+                    {stopCounts[0]} coming
+                  </p>
+                )}
               </div>
             ) : (
               <ul className="divide-y divide-slate-200">
@@ -1551,11 +1625,17 @@ export default function LiveBus() {
                     You&apos;re marked as coming
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-800">
-                    Stop {confirmedIntent.stopOrder}
-                    <span className="mx-1.5" aria-hidden="true">
-                      ·
-                    </span>
-                    {confirmedIntent.stopName}
+                    {confirmedIntent.stopOrder === 0
+                      ? confirmedIntent.stopName
+                      : (
+                        <>
+                          Stop {confirmedIntent.stopOrder}
+                          <span className="mx-1.5" aria-hidden="true">
+                            ·
+                          </span>
+                          {confirmedIntent.stopName}
+                        </>
+                      )}
                   </p>
                   <p className="mt-1 text-[11px] text-emerald-700">
                     One check-in per trip. Cancel below if you need to change
@@ -1607,7 +1687,11 @@ export default function LiveBus() {
                 <span>
                   {selectedStop
                     ? `Selected stop: ${selectedStop.stopOrder}. ${selectedStop.name}`
-                    : 'Choose your stop above or on the map before tapping "I\'m coming".'}
+                    : routeStops.length === 0 && (activeTrip || tripsTableMissing)
+                      ? `Direct pickup: ${directPickupLabel}`
+                      : routeStops.length === 0
+                        ? 'Once the driver goes live, tap "I\'m coming" to reserve your check-in.'
+                        : 'Choose your stop above or on the map before tapping "I\'m coming".'}
                 </span>
               </div>
 

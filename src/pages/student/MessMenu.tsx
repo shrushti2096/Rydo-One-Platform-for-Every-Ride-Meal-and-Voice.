@@ -9,6 +9,9 @@ import {
   Vote,
   X,
 } from 'lucide-react';
+import { TomorrowMenuNotification } from '../../components/TomorrowMenuNotification';
+import { useAuth } from '../../hooks/useAuth';
+import { useTomorrowMenu } from '../../hooks/useTomorrowMenu';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
 export type MessMenuDestination = 'voting' | 'feedback';
@@ -87,6 +90,11 @@ function formatDayLabel(row: PublishedMenuRow): string | null {
 }
 
 export default function MessMenu({ onNavigate }: MessMenuProps) {
+  const { user } = useAuth();
+  const { summary: tomorrowMenu, refresh: refreshTomorrowMenu } = useTomorrowMenu({
+    enabled: Boolean(user),
+    channelKey: 'mess-menu-page',
+  });
   const [items, setItems] = useState<MenuItem[]>([]);
   const [dataSource, setDataSource] = useState<'published' | 'dishes' | null>(null);
   const [loading, setLoading] = useState(true);
@@ -277,7 +285,7 @@ export default function MessMenu({ onNavigate }: MessMenuProps) {
       <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Student Portal
+            {user?.role === 'warden' ? 'Warden Portal' : 'Student Portal'}
             <span className="mx-1.5" aria-hidden="true">
               ·
             </span>
@@ -308,7 +316,10 @@ export default function MessMenu({ onNavigate }: MessMenuProps) {
 
         <button
           type="button"
-          onClick={() => void loadMenu(true)}
+          onClick={() => {
+            void loadMenu(true);
+            void refreshTomorrowMenu();
+          }}
           disabled={loading || refreshing}
           className="inline-flex min-h-[40px] items-center justify-center gap-2 self-start rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 sm:self-auto"
         >
@@ -319,6 +330,15 @@ export default function MessMenu({ onNavigate }: MessMenuProps) {
           <span>Refresh</span>
         </button>
       </header>
+
+      {tomorrowMenu && (
+        <TomorrowMenuNotification
+          summary={tomorrowMenu}
+          variant="card"
+          defaultExpanded
+          showDesktopAlertButton
+        />
+      )}
 
       {error && (
         <div

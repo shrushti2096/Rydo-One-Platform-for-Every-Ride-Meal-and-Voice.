@@ -15,12 +15,17 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { TomorrowMenuNotification } from '../../components/TomorrowMenuNotification';
+import { broadcastTomorrowMenuPublished } from '../../hooks/useTomorrowMenu';
 import {
   MEAL_LABELS,
   MEAL_ORDER,
   MEAL_TIMES,
   MESS_SQL_SETUP,
+  buildMenuNotificationSummary,
   getTodayIsoDate,
+  getTodayIstDate,
+  getTomorrowIstDate,
   isMissingTableError,
   normalizeMealType,
   type MealType,
@@ -322,6 +327,23 @@ export default function MessPublishMenu({
     0
   );
 
+  const todayIst = getTodayIstDate();
+  const tomorrowIst = getTomorrowIstDate();
+
+  const draftPreviewSummary = useMemo(() => {
+    if (totalDraftCount === 0) return null;
+    const rows = MEAL_ORDER.flatMap((meal) =>
+      draft[meal].map((item) => ({
+        id: item.id,
+        menu_date: menuDate,
+        meal_type: meal,
+        dish_name: item.name,
+        is_veg: item.isVeg,
+      }))
+    );
+    return buildMenuNotificationSummary(rows, menuDate);
+  }, [draft, menuDate, totalDraftCount]);
+
   function addItemToDraft(meal: MealType, name: string, isVeg: boolean) {
     const clean = name.trim();
     if (!clean) return;
@@ -493,8 +515,11 @@ export default function MessPublishMenu({
       }
 
       setDraft(emptyDraft());
+      void broadcastTomorrowMenuPublished(menuDate);
       setNotice(
-        `Published ${payload.length} ${payload.length === 1 ? 'dish' : 'dishes'} for ${formatDisplayDate(menuDate)}. Students can see it live right now.`
+        menuDate === tomorrowIst
+          ? `Published tomorrow's menu (${payload.length} ${payload.length === 1 ? 'dish' : 'dishes'}) for ${formatDisplayDate(menuDate)}. Students and the warden have been notified live.`
+          : `Published ${payload.length} ${payload.length === 1 ? 'dish' : 'dishes'} for ${formatDisplayDate(menuDate)}. Students and the warden can see it live right now.`
       );
       await loadData(true);
     } catch {
@@ -698,13 +723,43 @@ export default function MessPublishMenu({
               />
             </div>
 
-            <div className="pb-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuDate(todayIst);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[32px] cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    menuDate === todayIst
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuDate(tomorrowIst);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[32px] cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    menuDate === tomorrowIst
+                      ? 'bg-white text-amber-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tomorrow
+                </button>
+              </div>
               <p className="text-xs font-medium text-slate-500">
                 {dayOfWeek || 'Choose date'}
               </p>
               {existingForSelectedDate.length > 0 && (
-                <p className="mt-0.5 text-xs text-amber-800">
-                  {existingForSelectedDate.length} item
+                <p className="text-xs text-amber-800">
+                  · {existingForSelectedDate.length} item
                   {existingForSelectedDate.length === 1 ? '' : 's'} already
                   published
                 </p>
@@ -917,6 +972,22 @@ export default function MessPublishMenu({
         })}
       </section>
 
+      {/* Live Notification Preview for Students & Warden */}
+      {draftPreviewSummary && (
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-slate-600">
+            Preview of the notification students and the warden will see when you publish:
+          </p>
+          <TomorrowMenuNotification
+            summary={draftPreviewSummary}
+            variant="card"
+            kickerLabel="Notification preview"
+            subtitle="Delivered live to Students and the Warden across Rydo as soon as you publish."
+            defaultExpanded
+          />
+        </div>
+      )}
+
       {/* Publish Action Bar */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -926,8 +997,8 @@ export default function MessPublishMenu({
               : `${totalDraftCount} ${totalDraftCount === 1 ? 'dish' : 'dishes'} queued for ${formatDisplayDate(menuDate)}`}
           </p>
           <p className="mt-0.5 text-xs text-slate-600">
-            Published items appear immediately on the student Menu page and Mess
-            Home dashboard.
+            Published items appear immediately on Student Home, Mess Menu, and
+            Warden Dashboard with a live notification alert.
           </p>
         </div>
 

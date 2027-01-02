@@ -169,8 +169,14 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const body = (await req.json().catch(() => ({}))) as { tripId?: unknown };
+    const body = (await req.json().catch(() => ({}))) as {
+      tripId?: unknown;
+      eventType?: unknown;
+    };
     const tripId = typeof body.tripId === 'string' ? body.tripId.trim() : '';
+    const eventType: 'departed' | 'arrived' =
+      body.eventType === 'arrived' ? 'arrived' : 'departed';
+
     if (!tripId) {
       return new Response(JSON.stringify({ error: 'tripId is required.' }), {
         status: 400,
@@ -201,9 +207,9 @@ Deno.serve(async (req: Request) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
-    if (trip.status !== 'active') {
+    if (eventType === 'departed' && trip.status !== 'active') {
       return new Response(
-        JSON.stringify({ error: 'Push alerts can only be sent for an active trip.' }),
+        JSON.stringify({ error: 'Departure alerts can only be sent for an active trip.' }),
         { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
@@ -228,31 +234,64 @@ Deno.serve(async (req: Request) => {
 
     const routeLabel = route?.name ?? trip.route_code;
     const title =
-      trip.direction === 'to_hostel'
-        ? 'Bus has departed from College, heading to Hostel'
-        : trip.direction === 'to_college'
-          ? 'Bus has departed from Hostel, heading to College'
-          : 'Bus has departed';
+      eventType === 'arrived'
+        ? trip.direction === 'to_hostel'
+          ? 'Bus has arrived at Hostel'
+          : trip.direction === 'to_college'
+            ? 'Bus has arrived at College'
+            : 'Bus has arrived'
+        : trip.direction === 'to_hostel'
+          ? 'Bus has departed from College, heading to Hostel'
+          : trip.direction === 'to_college'
+            ? 'Bus has departed from Hostel, heading to College'
+            : 'Bus has departed';
     const bodyText =
-      trip.direction === 'to_hostel'
-        ? `${routeLabel} departed from College and is reaching the Hostel. Live GPS location is now active.`
-        : trip.direction === 'to_college'
-          ? `${routeLabel} departed from Hostel and is heading to College. Live GPS location is now active.`
-          : `${routeLabel} is now sharing live GPS location.`;
+      eventType === 'arrived'
+        ? trip.direction === 'to_hostel'
+          ? `${routeLabel} has arrived at the Hostel. Trip completed.`
+          : trip.direction === 'to_college'
+            ? `${routeLabel} has arrived at College. Trip completed.`
+            : `${routeLabel} has arrived at its destination. Trip completed.`
+        : trip.direction === 'to_hostel'
+          ? `${routeLabel} departed from College and is heading to the Hostel. Live GPS location is now active.`
+          : trip.direction === 'to_college'
+            ? `${routeLabel} departed from Hostel and is heading to College. Live GPS location is now active.`
+            : `${routeLabel} is now sharing live GPS location.`;
 
-    // Ensure the single per-trip notification row exists (idempotent with DB trigger)
-    await admin
+    // Ensure the single per-(trip, event_type) notification row exists (idempotent with DB triggers)
+    const upsertRes = await admin
       .from('trip_notifications')
       .upsert(
         {
           trip_id: trip.id,
+          event_type: eventType,
           route_code: trip.route_code,
           direction: trip.direction,
           title,
           body: bodyText,
         },
-        { onConflict: 'trip_id', ignoreDuplicates: true }
+        { onConflict: 'trip_id,event_type', ignoreDuplicates: true }
       );
+
+    // Fallback for databases that have not yet run 019_bus_arrival_and_departure_notifications.sql
+    const missingEventTypeCol =
+      Boolean(upsertRes.error) &&
+      /event_type/i.test(upsertRes.error?.message ?? '');
+
+    if (missingEventTypeCol && eventType === 'departed') {
+      await admin
+        .from('trip_notifications')
+        .upsert(
+          {
+            trip_id: trip.id,
+            route_code: trip.route_code,
+            direction: trip.direction,
+            title,
+            body: bodyText,
+          },
+          { onConflict: 'trip_id', ignoreDuplicates: true }
+        );
+    }
 
     // Check VAPID configuration (VAPID_SUBJECT is strictly the developer contact, never a recipient)
     const vapidPublic = (
@@ -267,8 +306,9 @@ Deno.serve(async (req: Request) => {
       return new Response(
         JSON.stringify({
           ok: true,
-          inAppSent: true,
+          inAppSent: !missingEventTypeCol || eventType === 'departed',
           pushSkipped: true,
+          eventType,
           reason:
             'VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT (mailto:... or https://...) must be set as Supabase secrets.',
         }),
@@ -276,19 +316,24 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // Atomically claim once-per-trip push sending so duplicate calls never resend
-    const claimRes = await admin
+    // Atomically claim once-per-(trip, event_type) push sending so duplicate calls never resend
+    let claimQuery = admin
       .from('trip_notifications')
       .update({ push_sent_at: new Date().toISOString() })
       .eq('trip_id', trip.id)
-      .is('push_sent_at', null)
-      .select('id');
+      .is('push_sent_at', null);
+
+    if (!missingEventTypeCol) {
+      claimQuery = claimQuery.eq('event_type', eventType);
+    }
+
+    const claimRes = await claimQuery.select('id');
 
     if (claimRes.error) {
       return new Response(
         JSON.stringify({
           error:
-            'trip_notifications.push_sent_at column is missing. Run 015_trip_push_once_per_trip.sql first.',
+            'trip_notifications push columns missing. Run 015_trip_push_once_per_trip.sql and 019_bus_arrival_and_departure_notifications.sql.',
         }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -300,6 +345,7 @@ Deno.serve(async (req: Request) => {
           ok: true,
           inAppSent: true,
           alreadySent: true,
+          eventType,
           sent: 0,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -363,6 +409,7 @@ Deno.serve(async (req: Request) => {
       routeCode: trip.route_code,
       tripId: trip.id,
       direction: trip.direction,
+      eventType,
     });
 
     let sent = 0;
@@ -395,13 +442,17 @@ Deno.serve(async (req: Request) => {
     const removedStale =
       staleIds.length > 0 ? await deleteStaleSubscriptions(admin, staleIds) : 0;
 
-    await admin
+    let statsQuery = admin
       .from('trip_notifications')
       .update({
         push_sent_count: sent,
         push_failed_count: failed,
       })
       .eq('trip_id', trip.id);
+    if (!missingEventTypeCol) {
+      statsQuery = statsQuery.eq('event_type', eventType);
+    }
+    await statsQuery;
 
     return new Response(
       JSON.stringify({

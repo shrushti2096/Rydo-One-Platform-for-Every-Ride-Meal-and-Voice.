@@ -692,7 +692,7 @@ export default function StudentCount({ onBackToTrip }: StudentCountProps) {
                           : 'bg-slate-100 text-slate-500'
                       }`}
                     >
-                      {stop.stopOrder}
+                      {stop.stopOrder === 0 ? 'P' : stop.stopOrder}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">

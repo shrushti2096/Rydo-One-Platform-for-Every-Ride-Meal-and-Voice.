@@ -122,7 +122,9 @@ export function Navbar({
                 { target: 'admin-buses' as const, label: 'Buses' },
               ]
             : []),
-          { target: 'complaint-board', label: 'Board' },
+          ...(userRole !== 'driver'
+            ? [{ target: 'complaint-board' as const, label: 'Board' }]
+            : []),
           { target: 'profile', label: 'My Profile' },
         ]
       : [];

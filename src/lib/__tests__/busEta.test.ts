@@ -9,6 +9,7 @@ import {
   formatDurationShort,
   formatRelativeAge,
   formatTimeIst,
+  getArrivalAlertTitle,
   getDepartureAlertTitle,
   getDirectionDestinationShort,
   getDirectionEndpoints,
@@ -80,6 +81,9 @@ test('direction and formatting helpers format clearly in Asia/Kolkata', () => {
     getDepartureAlertTitle('to_college'),
     'Bus has departed from Hostel, heading to College'
   );
+  assert.equal(getArrivalAlertTitle('to_hostel'), 'Bus has arrived at Hostel');
+  assert.equal(getArrivalAlertTitle('to_college'), 'Bus has arrived at College');
+  assert.equal(getArrivalAlertTitle(null), 'Bus has arrived');
   assert.equal(getDirectionDestinationShort('to_college'), 'College');
   assert.equal(getDirectionDestinationShort('to_hostel'), 'Hostel');
   assert.equal(formatDistanceKm(850), '850 m');

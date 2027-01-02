@@ -66,6 +66,146 @@ export function getTodayIstWeekdayName(): string {
   }).format(new Date());
 }
 
+export function getTomorrowIstDate(now: Date = new Date()): string {
+  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(tomorrow);
+}
+
+export function getTomorrowIstWeekdayName(now: Date = new Date()): string {
+  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long',
+  }).format(tomorrow);
+}
+
+export function formatMenuDateShort(isoDate: string): string {
+  const clean = isoDate.slice(0, 10);
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return clean;
+  const date = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 6, 0, 0));
+  if (Number.isNaN(date.getTime())) return clean;
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+}
+
+export interface MenuDishItem {
+  id: string;
+  name: string;
+  mealType: MealType;
+  isVeg: boolean | null;
+}
+
+export interface RawMenuNotificationRow {
+  id?: string | number | null;
+  menu_date?: string | null;
+  day_of_week?: string | null;
+  meal_type?: string | null;
+  dish_name?: string | null;
+  is_veg?: boolean | null;
+}
+
+export interface TomorrowMenuSummary {
+  menuDate: string;
+  dateLabel: string;
+  isTomorrow: boolean;
+  meals: Record<MealType, MenuDishItem[]>;
+  totalDishes: number;
+  fingerprint: string;
+  title: string;
+  body: string;
+}
+
+export function buildMenuNotificationSummary(
+  rows: RawMenuNotificationRow[],
+  targetDate: string,
+  now: Date = new Date()
+): TomorrowMenuSummary | null {
+  const cleanDate = targetDate.slice(0, 10);
+  const meals: Record<MealType, MenuDishItem[]> = {
+    breakfast: [],
+    lunch: [],
+    snacks: [],
+    dinner: [],
+  };
+
+  let totalDishes = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    const name = typeof r.dish_name === 'string' ? r.dish_name.trim() : '';
+    if (!name) continue;
+    const mealType = normalizeMealType(r.meal_type);
+    const exists = meals[mealType].some(
+      (item) => item.name.toLowerCase() === name.toLowerCase()
+    );
+    if (exists) continue;
+    meals[mealType].push({
+      id: r.id != null ? String(r.id) : `${cleanDate}-${mealType}-${i}`,
+      name,
+      mealType,
+      isVeg: typeof r.is_veg === 'boolean' ? r.is_veg : null,
+    });
+    totalDishes += 1;
+  }
+
+  if (totalDishes === 0) return null;
+
+  const isTomorrow = cleanDate === getTomorrowIstDate(now);
+  const dateLabel = formatMenuDateShort(cleanDate);
+  const fingerprintParts = MEAL_ORDER.map(
+    (meal) =>
+      `${meal}:${meals[meal]
+        .map((d) => `${d.name.toLowerCase()}(${d.isVeg === false ? 'n' : 'v'})`)
+        .sort()
+        .join(',')}`
+  );
+  const fingerprint = `${cleanDate}|${fingerprintParts.join('|')}`;
+
+  const title = isTomorrow
+    ? `Tomorrow's Mess Menu · ${dateLabel}`
+    : `Mess Menu Published · ${dateLabel}`;
+
+  const bodyLines = MEAL_ORDER.filter((meal) => meals[meal].length > 0).map(
+    (meal) => `${MEAL_LABELS[meal]}: ${meals[meal].map((d) => d.name).join(', ')}`
+  );
+
+  return {
+    menuDate: cleanDate,
+    dateLabel,
+    isTomorrow,
+    meals,
+    totalDishes,
+    fingerprint,
+    title,
+    body: bodyLines.join(' · '),
+  };
+}
+
+export function selectMenuRowsForDate(
+  rows: RawMenuNotificationRow[],
+  targetDate: string,
+  targetWeekday: string
+): RawMenuNotificationRow[] {
+  const cleanDate = targetDate.slice(0, 10);
+  const cleanDay = targetWeekday.trim().toLowerCase();
+  const dated = rows.filter(
+    (row) => row.menu_date && row.menu_date.slice(0, 10) === cleanDate
+  );
+  if (dated.length > 0) return dated;
+  return rows.filter(
+    (row) => !row.menu_date && row.day_of_week?.trim().toLowerCase() === cleanDay
+  );
+}
+
 /** Converts an ISO timestamp into a local `YYYY-MM-DDTHH:mm` string for <input type="datetime-local">. */
 export function toDatetimeLocalValue(iso?: string | null): string {
   if (!iso) return '';

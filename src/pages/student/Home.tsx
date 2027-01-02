@@ -14,7 +14,9 @@ import {
   Vote,
 } from 'lucide-react';
 import { StudentMealRsvp } from '../../components/StudentMealRsvp';
+import { TomorrowMenuNotification } from '../../components/TomorrowMenuNotification';
 import { useAuth } from '../../hooks/useAuth';
+import { useTomorrowMenu } from '../../hooks/useTomorrowMenu';
 import {
   getTodayIstDate,
   getTodayIstWeekdayName,
@@ -187,6 +189,10 @@ function formatToday(): string {
 
 export default function StudentHome({ onNavigate }: StudentHomeProps) {
   const { user } = useAuth();
+  const { summary: tomorrowMenu, refresh: refreshTomorrowMenu } = useTomorrowMenu({
+    enabled: Boolean(user),
+    channelKey: 'student-home',
+  });
 
   const [selectedMeal, setSelectedMeal] = useState<'all' | MealType>(() =>
     getDefaultMealFilter()
@@ -377,7 +383,10 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
 
         <button
           type="button"
-          onClick={() => void loadDashboardData()}
+          onClick={() => {
+            void loadDashboardData();
+            void refreshTomorrowMenu();
+          }}
           disabled={isRefreshing}
           className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 self-start rounded-xl border border-slate-200/90 bg-white/90 px-4 py-2 text-sm font-medium text-slate-800 shadow-xs transition-all hover:border-slate-300 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 sm:self-auto"
         >
@@ -388,6 +397,17 @@ export default function StudentHome({ onNavigate }: StudentHomeProps) {
           <span>Refresh</span>
         </button>
       </header>
+
+      {/* Tomorrow's Menu Live Notification Card */}
+      {tomorrowMenu && (
+        <TomorrowMenuNotification
+          summary={tomorrowMenu}
+          variant="card"
+          defaultExpanded
+          showDesktopAlertButton
+          onOpenMenu={() => handleShortcutClick('mess-menu')}
+        />
+      )}
 
       {/* Main 2-column grid: Today's Menu & Bus Status */}
       <div className="grid items-start gap-6 lg:grid-cols-12">

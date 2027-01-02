@@ -196,6 +196,17 @@
   );
 }
 
+/* Sunrise-to-dusk 4-meal ribbon (Breakfast -> Lunch -> Snacks -> Dinner) */
+.rydo-menu-ribbon {
+  background: linear-gradient(
+    90deg,
+    #eba021 0%,
+    #0b7e94 34%,
+    #e85d38 68%,
+    #7c52d6 100%
+  );
+}
+
 /* Elevated soft panel surface */
 .rydo-card {
   background-color: rgba(255, 255, 255, 0.92);

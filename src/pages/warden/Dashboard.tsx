@@ -13,7 +13,9 @@ import {
   User,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/StatusBadge';
+import { TomorrowMenuNotification } from '../../components/TomorrowMenuNotification';
 import { useAuth } from '../../hooks/useAuth';
+import { useTomorrowMenu } from '../../hooks/useTomorrowMenu';
 import {
   getDepartureAlertTitle,
   getDirectionPathLabel,
@@ -24,6 +26,7 @@ import type { ComplaintStatus } from '../../types';
 
 interface WardenDashboardProps {
   onOpenLiveBus?: () => void;
+  onOpenMessMenu?: () => void;
   onOpenComplaints?: () => void;
   onOpenComplaintDetails?: (complaintId: string) => void;
   onOpenFeedback?: () => void;
@@ -102,6 +105,7 @@ function formatAge(ageHours: number): string {
 
 export default function WardenDashboard({
   onOpenLiveBus,
+  onOpenMessMenu,
   onOpenComplaints,
   onOpenComplaintDetails,
   onOpenFeedback,
@@ -109,6 +113,10 @@ export default function WardenDashboard({
   onOpenBoard,
 }: WardenDashboardProps) {
   const { user } = useAuth();
+  const { summary: tomorrowMenu, refresh: refreshTomorrowMenu } = useTomorrowMenu({
+    enabled: Boolean(user),
+    channelKey: 'warden-dashboard',
+  });
 
   const [complaints, setComplaints] = useState<NormalizedComplaint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -378,6 +386,7 @@ export default function WardenDashboard({
             onClick={() => {
               void loadComplaints(true);
               void loadActiveBusTrip();
+              void refreshTomorrowMenu();
             }}
             disabled={loading || refreshing}
             className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-sm font-medium text-slate-800 shadow-xs transition-all hover:bg-white hover:border-slate-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
@@ -444,6 +453,18 @@ export default function WardenDashboard({
             </button>
           )}
         </section>
+      )}
+
+      {tomorrowMenu && (
+        <TomorrowMenuNotification
+          summary={tomorrowMenu}
+          variant="card"
+          kickerLabel="Warden menu briefing"
+          subtitle="Tomorrow's scheduled breakfast, lunch, snacks, and dinner published by mess staff."
+          defaultExpanded
+          showDesktopAlertButton
+          onOpenMenu={onOpenMessMenu}
+        />
       )}
 
       {error && (
@@ -768,7 +789,7 @@ export default function WardenDashboard({
             </ul>
           )}
 
-          {(onOpenLiveBus || onOpenComplaints || onOpenBoard || onOpenFeedback || onOpenProfile) && (
+          {(onOpenLiveBus || onOpenMessMenu || onOpenComplaints || onOpenBoard || onOpenFeedback || onOpenProfile) && (
             <div className="mt-6 flex flex-col gap-2.5 border-t border-slate-200/80 pt-4">
               {onOpenLiveBus && (
                 <button
@@ -781,6 +802,16 @@ export default function WardenDashboard({
                     <span>Open Live Bus Map</span>
                   </span>
                   <ArrowRight className="h-3.5 w-3.5 text-emerald-700 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                </button>
+              )}
+              {onOpenMessMenu && (
+                <button
+                  type="button"
+                  onClick={onOpenMessMenu}
+                  className="group flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-xl border border-amber-200/90 bg-amber-50/85 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-all hover:bg-amber-100"
+                >
+                  <span>View Tomorrow&apos;s &amp; Full Mess Menu</span>
+                  <ArrowRight className="h-3.5 w-3.5 text-amber-700 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </button>
               )}
               {onOpenComplaints && (

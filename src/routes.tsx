@@ -499,6 +499,7 @@ export function AppRoutes() {
     case 'complaint-board':
       pageContent = (
         <ProtectedRoute
+          allowedRoles={['student', 'mess', 'coordinator', 'warden', 'admin']}
           onUnauthenticated={handleUnauthenticated}
           onGoToRoleHome={handleGoToRoleHome}
         >
@@ -539,7 +540,6 @@ export function AppRoutes() {
           <DriverTrip
             onOpenStudentCount={() => navigate('driver-students')}
             onOpenProfile={() => navigate('profile')}
-            onOpenBoard={() => navigate('complaint-board')}
             onSignOut={() => navigate('login', true)}
           />
         </ProtectedRoute>
@@ -749,6 +749,7 @@ export function AppRoutes() {
         >
           <WardenDashboard
             onOpenLiveBus={() => navigate('live-bus')}
+            onOpenMessMenu={() => navigate('mess-menu')}
             onOpenComplaints={() => navigate('warden-complaints')}
             onOpenComplaintDetails={openWardenComplaintDetails}
             onOpenFeedback={() => navigate('warden-feedback')}
@@ -862,13 +863,19 @@ export function AppRoutes() {
     case 'mess-menu':
       pageContent = (
         <ProtectedRoute
-          allowedRoles={['student']}
+          allowedRoles={['student', 'warden']}
           onUnauthenticated={handleUnauthenticated}
           onGoToRoleHome={handleGoToRoleHome}
         >
           <div className="space-y-5">
             {renderBackButton()}
-            <MessMenu onNavigate={(destination) => navigate(destination)} />
+            <MessMenu
+              onNavigate={
+                user?.role === 'student'
+                  ? (destination) => navigate(destination)
+                  : undefined
+              }
+            />
           </div>
         </ProtectedRoute>
       );
